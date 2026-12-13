@@ -334,8 +334,8 @@ On a phone each run is a card. The filters are above the cards; sorting is deskt
 
 ### Changes
 
-Every file that differs from `main`, in the factory root and in each worktree, with a
-side-by-side diff. `J` and `K` move to the next and previous file.
+Every file that differs from `main` in each worktree, with a side-by-side diff. The factory root
+itself is not listed. `J` and `K` move to the next and previous file.
 
 ## 10. Issues
 

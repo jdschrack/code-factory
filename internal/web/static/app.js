@@ -818,16 +818,12 @@ async function loadBoard() {
   }
 }
 
-// ---- Changes: the diff against main of the factory checkout and of every worktree ----
+// ---- Changes: the diff against main of every worktree ----
 
 const sameFile = (a, b) => a && b && a.repo === b.repo && a.path === b.path;
+const splitRepo = repo => [repo.slice(0, repo.lastIndexOf('/')), repo.slice(repo.lastIndexOf('/') + 1)];
 // "feat/x/api" reads as "api · feat/x".
-const repoLabel = repo => repo.includes('/') ? `${repo.slice(repo.lastIndexOf('/') + 1)} \u00b7 ${repo.slice(0, repo.lastIndexOf('/'))}` : repo;
-
-const splitRepo = repo => {
-  const i = repo.lastIndexOf('/');
-  return i < 0 ? ['factory root', repo] : [repo.slice(0, i), repo.slice(i + 1)];
-};
+const repoLabel = repo => splitRepo(repo).reverse().join(' \u00b7 ');
 const grouped = (items, key) => [...Map.groupBy(items, key)];
 
 // The list is redrawn on every refresh, so what the reader collapsed is kept here.
@@ -885,7 +881,7 @@ async function loadDiff() {
     diffShown = null;
     $('diff').replaceChildren(h('div', { class: 'empty' },
       h('p', { class: 'empty-title' }, 'Level with main.'),
-      h('p', { class: 'muted' }, 'Nothing differs from main in the factory checkout or in any worktree. Edits appear here as agents make them.')));
+      h('p', { class: 'muted' }, 'No worktree differs from main. Run `factory up <branch>`; edits appear here as agents make them.')));
     return;
   }
   const { html } = await api('GET', `/api/changes/file?repo=${encodeURIComponent(sel.repo)}&path=${encodeURIComponent(sel.path)}`);
@@ -1027,7 +1023,7 @@ async function boot() {
     const b = await api('GET', '/api/bootstrap');
     S.project = b.project;
     $('wordmark').textContent = S.project;
-    document.title = `${S.project} · Beltwright`;
+    document.title = `${S.project} factory`;
     setChannels(b.channels || [], true);
     setAgents(b);
     route();

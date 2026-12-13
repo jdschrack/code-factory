@@ -54,9 +54,9 @@ func (s *Server) handleChromaCSS(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(chromaCSS())
 }
 
-// changeRepos names the factory checkout and every worktree under ./worktrees as "<branch>/<slot>"; a request can only reach a name listed here.
+// changeRepos names every worktree under ./worktrees as "<branch>/<slot>"; a request can only reach a name listed here.
 func (s *Server) changeRepos() []string {
-	repos := []string{"factory"}
+	var repos []string
 	base := filepath.Join(s.root, "worktrees")
 	_ = filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.IsDir() {
@@ -79,9 +79,6 @@ func (s *Server) changeRepos() []string {
 }
 
 func (s *Server) changeDir(repo string) string {
-	if repo == "factory" {
-		return s.root
-	}
 	return filepath.Join(s.root, "worktrees", filepath.FromSlash(repo))
 }
 

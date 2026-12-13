@@ -104,7 +104,7 @@ served only to the printed URL, which carries this run's key, and travels as une
 `
 
 const starterConfig = `{
-  "project": "Example",
+  "project": "Beltwright",
   "sponsor": "Sam",
   "issue_key": "EX",
   "repos": [

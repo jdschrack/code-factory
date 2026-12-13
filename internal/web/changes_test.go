@@ -25,7 +25,13 @@ func TestChangesListAndSideBySideDiff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(".gitignore", "chat.db*\n.factory/\nspecs/\nworktrees/\n")
+	worktree := filepath.Join(root, "worktrees", "feat", "story", "api")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root = worktree
+	write(".gitignore", "target/\n")
+	write("lib.rs", "fn old() {}\n")
 	write("main.go", "package main\n\nfunc main() {\n\tprintln(\"old\")\n}\n")
 	git("init", "-q", "-b", "main")
 	git("add", "-A")
@@ -36,28 +42,18 @@ func TestChangesListAndSideBySideDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	worktree := filepath.Join(root, "worktrees", "feat", "story", "api")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	root = worktree
-	write("lib.rs", "fn old() {}\n")
-	git("init", "-q", "-b", "main")
-	git("add", "-A")
-	git("commit", "-qm", "init")
 	write("lib.rs", "fn new() {}\n")
-	root = f.srv.root
 
 	list := f.want(200, "GET", "/api/changes", "")
 	repos := list["repos"].([]any)
-	if len(repos) != 2 || repos[0].(map[string]any)["repo"] != "factory" || repos[1].(map[string]any)["repo"] != "feat/story/api" {
-		t.Fatalf("repos = %v, want the factory checkout and the story worktree", repos)
+	if len(repos) != 1 || repos[0].(map[string]any)["repo"] != "feat/story/api" {
+		t.Fatalf("repos = %v, want only the story worktree", repos)
 	}
 	var paths []string
 	for _, file := range repos[0].(map[string]any)["files"].([]any) {
 		paths = append(paths, file.(map[string]any)["path"].(string))
 	}
-	if strings.Join(paths, ",") != "fresh.txt,link,main.go" {
+	if strings.Join(paths, ",") != "fresh.txt,lib.rs,link,main.go" {
 		t.Fatalf("changed paths = %v", paths)
 	}
 
@@ -66,7 +62,7 @@ func TestChangesListAndSideBySideDiff(t *testing.T) {
 		html, _ := f.want(status, "GET", "/api/changes/file?repo="+url.QueryEscape(repo)+"&path="+url.QueryEscape(path), "")["html"].(string)
 		return html
 	}
-	changed := diff(200, "factory", "main.go")
+	changed := diff(200, "feat/story/api", "main.go")
 	for _, want := range []string{
 		`<td class="dn del">4</td>`, `<td class="dn add">4</td>`, `<td class="dn add">5</td><td class="add">`,
 		`<td class="dn"></td><td class="empty"></td>`, `<span class="kd">func</span>`, "&lt;new&gt;", `<tr class="hunk">`,
@@ -78,18 +74,18 @@ func TestChangesListAndSideBySideDiff(t *testing.T) {
 	if strings.Contains(changed, "<new>") {
 		t.Error("source text reached the page unescaped")
 	}
-	if added := diff(200, "factory", "fresh.txt"); !strings.Contains(added, `<td class="dn add">2</td><td class="add">two</td>`) {
+	if added := diff(200, "feat/story/api", "fresh.txt"); !strings.Contains(added, `<td class="dn add">2</td><td class="add">two</td>`) {
 		t.Errorf("untracked file is not shown as added:\n%s", added)
 	}
-	if link := diff(200, "factory", "link"); !strings.Contains(link, "Not a regular file") {
+	if link := diff(200, "feat/story/api", "link"); !strings.Contains(link, "Not a regular file") {
 		t.Errorf("symlink was followed: %s", link)
 	}
-	diff(404, "factory", "../outside")
-	diff(404, "factory", ".gitignore")
+	diff(404, "feat/story/api", "../outside")
+	diff(404, "feat/story/api", ".gitignore")
 	if rust := diff(200, "feat/story/api", "lib.rs"); !strings.Contains(rust, `<span class="nf">new</span>`) {
 		t.Errorf("worktree diff is not highlighted as Rust:\n%s", rust)
 	}
-	diff(404, "feat/story/api", "main.go")
+	diff(404, "factory", "main.go")
 	diff(404, "feat/story/api/..", "lib.rs")
 	diff(404, "../..", "main.go")
 

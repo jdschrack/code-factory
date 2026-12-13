@@ -881,7 +881,7 @@ async function loadDiff() {
     diffShown = null;
     $('diff').replaceChildren(h('div', { class: 'empty' },
       h('p', { class: 'empty-title' }, 'Level with main.'),
-      h('p', { class: 'muted' }, 'No worktree differs from main. Run `factory up <branch>`; edits appear here as agents make them.')));
+      h('p', { class: 'muted' }, 'No worktree differs from main. Run ', h('code', null, 'factory up <branch>'), ' to create one; edits appear here as agents make them.')));
     return;
   }
   const { html } = await api('GET', `/api/changes/file?repo=${encodeURIComponent(sel.repo)}&path=${encodeURIComponent(sel.path)}`);

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="factory-token" content="{{TOKEN}}">
+<meta name="description" content="Operator console for a multi-agent software factory: chat, issue board, agents, runs and changes.">
+<title>Beltwright</title>
+<link rel="preload" href="/static/fonts/archivo-100_900-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/chroma.css">
+<link rel="stylesheet" href="/static/styles.css">
+<script src="/static/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<aside class="rail" aria-label="Beltwright">
+  <h1 class="wordmark"><span id="wordmark"></span><small>Beltwright</small></h1>
+  <nav class="rail-nav" aria-label="Screens">
+    <a id="tabbtn-chat" href="#chat" aria-current="page"><kbd>1</kbd><span>Chat</span><b id="count-chat" class="count"></b></a>
+    <a id="tabbtn-board" href="#board"><kbd>2</kbd><span>Board</span><b id="count-board" class="count"></b></a>
+    <a id="tabbtn-agents" href="#agents"><kbd>3</kbd><span>Agents</span><b id="count-agents" class="count"></b></a>
+    <a id="tabbtn-runs" href="#runs"><kbd>4</kbd><span>Runs</span><b id="count-runs" class="count"></b></a>
+    <a id="tabbtn-changes" href="#changes"><kbd>5</kbd><span>Changes</span><b id="count-changes" class="count"></b></a>
+  </nav>
+  <div class="rail-foot">
+    <span id="conn" class="conn" role="status">Connecting</span>
+    <span id="relay" class="caption"></span>
+    <button id="help" type="button" class="btn btn--quiet btn--sm">Help</button>
+  </div>
+</aside>
+
+<div class="stage">
+  <header class="line" aria-label="The line: who is working now">
+    <ol id="line" class="line-track"></ol>
+  </header>
+
+  <main id="main">
+    <section id="tab-chat" class="chat" aria-labelledby="tabbtn-chat">
+      <aside class="sidenav" aria-label="Channels">
+        <div class="spread">
+          <h2 class="nav-group">Channels</h2>
+          <button id="new-channel" type="button" class="btn btn--quiet btn--sm">New</button>
+        </div>
+        <nav id="channels" aria-label="Channel list"></nav>
+      </aside>
+      <div class="conversation">
+        <div class="screen-head">
+          <h2 id="feed-title" class="title">#general</h2>
+          <span id="feed-branch" class="tag"></span>
+          <span class="spacer"></span>
+          <button id="edit-branch" type="button" class="btn btn--quiet btn--sm">Branch</button>
+          <button id="archive" type="button" class="btn btn--quiet btn--sm">Archive</button>
+        </div>
+        <div class="feed-wrap">
+          <div id="feed" class="feed" tabindex="0" aria-label="Messages"></div>
+          <button id="jump" type="button" class="btn btn--sm jump" hidden>Jump to latest</button>
+        </div>
+        <form id="composer" class="composer">
+          <label for="input" class="vh">Message</label>
+          <textarea id="input" class="input" rows="3" maxlength="100000" placeholder="Write to the team. Type / for commands."></textarea>
+          <div class="spread">
+            <div id="mention-bar" class="row mention-bar" aria-label="Mention an agent"></div>
+            <span id="hint" class="hint"></span>
+            <button type="submit" class="btn">Send</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section id="tab-board" aria-labelledby="tabbtn-board" hidden>
+      <div class="screen-head">
+        <h2 class="title">Board</h2>
+        <p id="board-note" class="caption" role="status"></p>
+        <span class="spacer"></span>
+        <button id="reload-board" type="button" class="btn btn--quiet btn--sm">Reload</button>
+        <button id="new-issue" type="button" class="btn btn--sm">New issue</button>
+      </div>
+      <div id="board" class="board"></div>
+    </section>
+
+    <section id="tab-agents" aria-labelledby="tabbtn-agents" hidden>
+      <div class="screen-head">
+        <h2 class="title">Agents</h2>
+        <div id="agent-tabs" class="seg" role="tablist" aria-label="Agents"></div>
+        <span class="spacer"></span>
+        <button id="refresh-usage" type="button" class="btn btn--quiet btn--sm">Refresh usage</button>
+        <button id="cancel-all" type="button" class="btn btn--quiet btn--sm">Cancel all</button>
+      </div>
+      <div id="agent-panels" class="agent-panels"></div>
+    </section>
+
+    <section id="tab-runs" aria-labelledby="tabbtn-runs" hidden>
+      <div class="screen-head">
+        <h2 class="title">Runs</h2>
+        <button id="clear-run-filters" type="button" class="btn btn--quiet btn--sm" hidden>Clear filters</button>
+        <dl id="run-totals" class="totals"></dl>
+      </div>
+      <div class="table-scroll" tabindex="0" aria-label="Recent runs">
+        <table class="table">
+          <thead id="runs-head"></thead>
+          <tbody id="runs"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-changes" class="changes" aria-labelledby="tabbtn-changes" hidden>
+      <aside class="sidenav" aria-label="Changed files">
+        <div class="spread">
+          <h2 class="nav-group">Changed files</h2>
+          <button id="reload-changes" type="button" class="btn btn--quiet btn--sm">Refresh</button>
+        </div>
+        <nav id="change-files" aria-label="Changed file list"></nav>
+      </aside>
+      <div class="diff-pane">
+        <div class="screen-head">
+          <h2 id="diff-title" class="title title--path"></h2>
+        </div>
+        <div id="diff" class="diff" tabindex="0" aria-label="Side-by-side diff against main"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="modal" class="dialog" aria-labelledby="modal-title">
+  <div class="spread dialog-head">
+    <h2 id="modal-title"></h2>
+    <button id="modal-close" type="button" class="btn btn--quiet btn--icon" aria-label="Close">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div id="modal-body" class="modal-body"></div>
+  <div id="modal-foot" class="modal-foot"></div>
+</dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<template id="help-text">
+  <div class="md">
+    <p>Mention an agent with <strong>@name</strong> to wake it, or <strong>@all</strong> for everyone. The line across the top shows who is working.</p>
+    <h3>Slash commands</h3>
+    <ul>
+      <li><code>/new &lt;name&gt; [branch]</code> create, reopen and switch to a channel</li>
+      <li><code>/close</code> archive the current channel (history kept)</li>
+      <li><code>/branch &lt;branch|none&gt;</code> bind the channel to a git branch</li>
+      <li><code>/relay on|off [max_hops]</code> configure agent-to-agent hand-offs (default on, 40 hops; max 200)</li>
+      <li><code>/stop [agent|all]</code> cancel running agents</li>
+      <li><code>/reset [agent|all]</code> clear saved CLI sessions for the channel</li>
+    </ul>
+    <h3>Keys</h3>
+    <ul>
+      <li><code>Enter</code> send, <code>Shift+Enter</code> new line</li>
+      <li><code>Alt+1</code> Chat, <code>Alt+2</code> Board, <code>Alt+3</code> Agents, <code>Alt+4</code> Runs, <code>Alt+5</code> Changes</li>
+      <li><code>Left</code> and <code>Right</code> move between agent tabs</li>
+      <li><code>J</code> and <code>K</code> open the next and previous changed file</li>
+    </ul>
+  </div>
+</template>
+</body>
+</html>

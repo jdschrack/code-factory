@@ -1,0 +1,1052 @@
+'use strict';
+
+const TOKEN = document.querySelector('meta[name=factory-token]').content;
+const TABS = ['chat', 'board', 'agents', 'runs', 'changes'];
+// An agent's place in the roster is its station on the line; its number and hue travel with its name.
+const stationIndex = name => S.agents.findIndex(a => a.meta.id === String(name).toLowerCase());
+const station = name => (stationIndex(name) < 0 ? null : String(stationIndex(name) % 6));
+const stationNo = i => String(i + 1).padStart(2, '0');
+const setCount = (tab, n) => { $('count-' + tab).textContent = n > 0 ? n : ''; };
+let MENTION = /(?!)/;
+const $ = id => document.getElementById(id);
+
+// The design tokens key on data-theme, so the OS preference is mirrored onto the root element before first paint.
+const prefers = q => matchMedia(`(prefers-${q})`);
+function applyTheme() {
+  document.documentElement.dataset.theme =
+    prefers('contrast: more').matches ? 'hc' : prefers('color-scheme: dark').matches ? 'dark' : 'light';
+}
+applyTheme();
+for (const q of ['contrast: more', 'color-scheme: dark']) prefers(q).addEventListener('change', applyTheme);
+
+const S = {
+  channels: [], active: 0, lastId: 0, viewed: {}, loading: Promise.resolve(),
+  agents: [], models: {}, relay: {}, runs: [], issues: {}, project: '',
+  selAgent: '', usage: null, tab: 'chat',
+  changes: [], changeSel: null,
+};
+
+// h builds DOM nodes; children are appended as text, never parsed as HTML.
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v != null && v !== false) el.setAttribute(k, v);
+  }
+  el.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
+  return el;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'X-Factory-Token': TOKEN, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+
+let toastTimer;
+function toast(msg, isError) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 8000 : 4000);
+}
+const fail = err => toast(err.message, true);
+
+// ---- Markdown ----
+
+function wrap(el, box) {
+  el.replaceWith(box);
+  box.append(el);
+}
+
+function copyButton(pre) {
+  const btn = h('button', { type: 'button', class: 'btn btn--utility btn--sm' }, 'Copy');
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = 'Copied';
+    } catch {
+      btn.textContent = 'Copy failed';
+    }
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+  });
+  return btn;
+}
+
+// md mounts Markdown the server rendered with goldmark, which omits raw HTML and unsafe link schemes, so message content cannot inject markup.
+function md(html) {
+  const root = h('div', { class: 'md' });
+  root.innerHTML = html;
+  for (const a of root.querySelectorAll('a')) {
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+  }
+  for (const pre of root.querySelectorAll('pre')) wrap(pre, h('div', { class: 'code' }, copyButton(pre)));
+  for (const t of root.querySelectorAll('table')) wrap(t, h('div', { class: 'table-wrap' }));
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('code, a')) texts.push(walker.currentNode);
+  for (const t of texts) {
+    const parts = t.data.split(MENTION);
+    if (parts.length > 1) t.replaceWith(...parts.map((p, i) => (i % 2 ? h('span', { class: 'mention' }, p) : p)));
+  }
+  return root;
+}
+
+// ---- Modal ----
+
+function openModal(title, body, ...foot) {
+  $('modal-title').textContent = title;
+  $('modal-body').replaceChildren(body);
+  $('modal-foot').replaceChildren(...foot.filter(Boolean));
+  $('modal').showModal();
+}
+
+const openHelp = () => openModal('Help', $('help-text').content.cloneNode(true));
+
+// formDialog asks in the page's own dialog; it closes once submit succeeds and stays open with the error otherwise.
+function formDialog(title, action, submit, ...fields) {
+  const form = h('form', { class: 'stack' }, fields,
+    h('div', { class: 'modal-foot' },
+      h('button', { type: 'button', class: 'btn btn--utility', onclick: () => $('modal').close() }, 'Cancel'),
+      h('button', { type: 'submit', class: 'btn' }, action)));
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      await submit();
+      $('modal').close();
+    } catch (err) {
+      fail(err);
+    }
+  });
+  openModal(title, form);
+}
+
+// ---- Routing: the URL hash is "#<tab>", "#chat/<channel>" or "#agents/<agent>", so a refresh or a bookmark lands on the same screen ----
+
+const activeChannel = () => S.channels.find(c => c.id === S.active);
+const nearBottom = (el, px) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
+
+// A missing, unknown or malformed hash means Chat in #general.
+function hashParts() {
+  try {
+    const parts = location.hash.slice(1).split('/').map(decodeURIComponent);
+    // Only Chat and Agents take a suffix: "#runs/x" is not a valid address.
+    if (TABS.includes(parts[0]) && parts.length <= (['chat', 'agents'].includes(parts[0]) ? 2 : 1)) return parts;
+  } catch { /* a hand-edited bookmark with a broken % escape */ }
+  return ['chat', 'general'];
+}
+
+function writeHash() {
+  const ch = activeChannel();
+  const hash = S.tab === 'chat' && ch ? 'chat/' + encodeURIComponent(ch.name)
+    : S.tab === 'agents' ? 'agents/' + S.selAgent : S.tab;
+  if (location.hash.slice(1) !== hash) location.hash = hash;
+}
+
+// go is navigation from a key or a command: apply tab and channel together, then record one history entry.
+function go(tab, channelId) {
+  if (channelId) selectChannel(channelId);
+  switchTab(tab);
+  writeHash();
+}
+
+// route applies the URL on load, on a link click and on Back/Forward; it never writes the URL.
+function route() {
+  const [tab, name] = hashParts();
+  if (tab === 'chat') {
+    // A channel that is gone (archived, mistyped) resolves to #general, never to whatever was open before.
+    const ch = S.channels.find(c => c.name === name) || S.channels[0];
+    if (ch && ch.id !== S.active) selectChannel(ch.id);
+  }
+  if (tab === 'agents' && S.agents.some(a => a.meta.id === name)) S.selAgent = name;
+  if (tab !== S.tab) switchTab(tab);
+  if (tab === 'agents') renderAgents();
+}
+
+// ---- Chat ----
+
+// initial: history from before the page opened is not unread; a channel that appears later is.
+function setChannels(channels, initial) {
+  S.channels = channels;
+  for (const c of channels) if (!(c.id in S.viewed)) S.viewed[c.id] = initial ? c.message_count : 0;
+  if (!activeChannel()) {
+    S.active = (channels.find(c => c.name === hashParts()[1]) || channels[0])?.id || 0;
+    loadMessages(true);
+    if (!initial) writeHash(); // the open channel was closed elsewhere
+  }
+  renderChannels();
+}
+
+function renderChannels() {
+  const focused = document.activeElement?.dataset?.ch;
+  $('channels').replaceChildren(...S.channels.map(c => {
+    if (c.id === S.active) S.viewed[c.id] = c.message_count;
+    const unread = c.message_count - S.viewed[c.id];
+    return h('a', {
+      href: '#chat/' + encodeURIComponent(c.name),
+      'data-ch': c.id,
+      'aria-current': c.id === S.active ? 'page' : null,
+      title: c.branch ? 'Branch ' + c.branch : null,
+    },
+    h('span', { class: 'name' }, '#' + c.name),
+    unread > 0 && h('span', { class: 'count' }, String(unread), h('span', { class: 'vh' }, ' unread')));
+  }));
+  setCount('chat', S.channels.reduce((n, c) => n + Math.max(0, c.message_count - S.viewed[c.id]), 0));
+  // Rebuilding the list must not strand a keyboard user.
+  if (focused) $('channels').querySelector(`[data-ch="${focused}"]`)?.focus();
+
+  const ch = activeChannel();
+  // The Chat link returns to the open channel, not to #general.
+  if (ch) $('tabbtn-chat').href = '#chat/' + encodeURIComponent(ch.name);
+  $('feed-title').textContent = ch ? '#' + ch.name : '';
+  $('feed-branch').textContent = ch?.branch || '';
+  $('feed-branch').hidden = !ch?.branch;
+  $('archive').disabled = !ch || ch.name === 'general';
+}
+
+async function loadChannels() {
+  setChannels((await api('GET', '/api/channels')).channels || []);
+}
+
+function selectChannel(id) {
+  S.active = id;
+  renderChannels();
+  loadMessages(true);
+  $('input').focus();
+}
+
+function renderMessage(m) {
+  const i = stationIndex(m.sender);
+  const from = i >= 0 ? 'agent' : m.sender === 'SYSTEM' ? 'system' : 'you';
+  return h('article', { class: 'msg', 'data-from': from, 'data-station': station(m.sender) },
+    h('span', { class: 'msg-mark', 'aria-hidden': 'true' }, i >= 0 ? stationNo(i) : from === 'you' ? '00' : '!'),
+    h('div', { class: 'msg-body' },
+      h('div', { class: 'row' },
+        h('b', { class: 'who' }, m.sender),
+        h('span', { class: 'caption num' }, m.created_at + (m.hop > 0 ? ` · relay ${m.hop}` : ''))),
+      md(m.html)));
+}
+
+const mentionChip = meta => h('button', {
+  type: 'button', class: 'chip', 'data-station': station(meta.id), title: meta.role,
+  onclick: () => {
+    const input = $('input');
+    input.setRangeText(`@${meta.id} `, input.selectionStart, input.selectionEnd, 'end');
+    input.focus();
+  },
+}, '@' + meta.id);
+
+// Loads run one at a time so two overlapping deltas cannot append the same message twice.
+function loadMessages(full) {
+  S.loading = S.loading.then(() => doLoadMessages(full)).catch(fail);
+  return S.loading;
+}
+
+async function doLoadMessages(full) {
+  const id = S.active;
+  if (!id) return;
+  const query = full ? 'limit=300' : 'after_id=' + S.lastId;
+  const { messages } = await api('GET', `/api/channels/${id}/messages?${query}`);
+  if (id !== S.active) return;
+
+  const feed = $('feed');
+  // New messages are appended, never re-rendered, so a text selection in older ones survives.
+  const stick = full || nearBottom(feed, 80);
+  if (full) {
+    feed.replaceChildren();
+    S.lastId = 0;
+  }
+  const fresh = (messages || []).filter(m => m.id > S.lastId);
+  if (fresh.length) feed.querySelector('.empty')?.remove();
+  for (const m of fresh) {
+    feed.append(renderMessage(m));
+    S.lastId = m.id;
+  }
+  if (full && !fresh.length) {
+    feed.append(h('div', { class: 'empty' },
+      h('p', { class: 'empty-title' }, 'Nothing on the line yet.'),
+      h('p', { class: 'muted' }, 'Pick who starts, then say what you need.'),
+      h('div', { class: 'row' }, S.agents.map(a => mentionChip(a.meta)))));
+  }
+  if (stick) {
+    feed.scrollTop = feed.scrollHeight;
+    $('jump').hidden = true;
+  } else if (fresh.length) {
+    $('jump').hidden = false;
+  }
+}
+
+function updateHint() {
+  $('hint').textContent = $('input').value.startsWith('/')
+    ? '/new <name> [branch] · /close · /branch <b|none> · /relay on|off [hops] · /stop [agent] · /reset [agent] · /help'
+    : '';
+}
+
+async function send() {
+  const input = $('input');
+  const body = input.value.trim();
+  if (!body || !S.active) return;
+  try {
+    const res = await api('POST', `/api/channels/${S.active}/messages`, { body });
+    const r = res.command_result;
+    // Keep a mistyped command so it can be fixed, and a new draft typed while this request was in flight.
+    if (!r?.is_error && input.value.trim() === body) input.value = '';
+    updateHint();
+    if (!r) {
+      $('feed').scrollTop = $('feed').scrollHeight;
+      loadMessages(false);
+      lastStation = 0;
+      if (res.woken?.length) toast('Woke ' + res.woken.map(a => '@' + a).join(', '));
+      return;
+    }
+    if (r.open_help) openHelp();
+    if (r.message) toast(r.message, r.is_error);
+    if (r.reload_channels || r.channel_id) await loadChannels();
+    if (r.channel_id) go('chat', r.channel_id);
+    else if (r.reload_messages) loadMessages(true);
+  } catch (err) {
+    fail(err);
+  }
+}
+
+async function openChannel(name, branch) {
+  const { channel } = await api('POST', '/api/channels', { name, branch });
+  await loadChannels();
+  go('chat', channel.id);
+}
+
+function newChannelDialog() {
+  const name = h('input', { id: 'new-name', class: 'input', required: true, autocomplete: 'off' });
+  const branch = h('input', { id: 'new-branch', class: 'input', autocomplete: 'off', 'aria-describedby': 'new-branch-hint' });
+  formDialog('New channel', 'Create', () => openChannel(name.value, branch.value),
+    h('div', { class: 'field' }, h('label', { for: 'new-name' }, 'Channel name'), name),
+    h('div', { class: 'field' }, h('label', { for: 'new-branch' }, 'Git branch'), branch,
+      h('span', { id: 'new-branch-hint', class: 'hint' }, 'Optional, for example feat/example')));
+  name.focus();
+}
+
+function editBranch() {
+  const ch = activeChannel();
+  if (!ch) return;
+  const branch = h('input', { id: 'edit-branch-name', class: 'input', autocomplete: 'off', value: ch.branch, 'aria-describedby': 'edit-branch-hint' });
+  formDialog(`Git branch for #${ch.name}`, 'Save', async () => {
+    await api('PATCH', `/api/channels/${ch.id}/branch`, { branch: branch.value });
+    await loadChannels();
+  },
+  h('div', { class: 'field' }, h('label', { for: 'edit-branch-name' }, 'Git branch'), branch,
+    h('span', { id: 'edit-branch-hint', class: 'hint' }, 'Leave empty to unbind the channel from its branch.')));
+  branch.select();
+}
+
+function archive() {
+  const ch = activeChannel();
+  if (!ch) return;
+  formDialog(`Archive #${ch.name}?`, 'Archive', async () => {
+    await api('POST', `/api/channels/${ch.id}/archive`, {});
+    await loadChannels();
+    toast(`Closed #${ch.name}`);
+  },
+  h('p', null, `History is kept. Creating #${ch.name} again reopens it.`));
+}
+
+// ---- Top bar, agents, runs ----
+
+// The line: You, then one station per agent in roster order. A carrier travels to each station that starts work.
+let lineKey;
+let lastStation = 0;
+function renderLine() {
+  const key = S.agents.map(a => a.meta.id).join();
+  if (key !== lineKey) {
+    lineKey = key;
+    const cell = (no, name, doing) => [h('span', { class: 'station-no' }, no), h('span', { class: 'station-name' }, name), h('span', { class: 'station-doing' }, doing)];
+    $('line').replaceChildren(
+      h('li', { class: 'station' }, h('span', { class: 'station-in' }, cell('00', 'You', 'Intake'))),
+      ...S.agents.map(({ meta }, i) => h('li', { class: 'station', id: 'station-' + meta.id, 'data-station': String(i % 6) },
+        h('a', { class: 'station-in', href: '#agents/' + meta.id, title: meta.role }, cell(stationNo(i), meta.id, '')))),
+      h('li', { class: 'carrier', id: 'carrier', 'aria-hidden': 'true' }));
+    $('mention-bar').replaceChildren(...S.agents.map(a => mentionChip(a.meta)));
+  }
+  S.agents.forEach(({ meta, snapshot: s }, i) => {
+    const el = $('station-' + meta.id);
+    const was = el.dataset.state;
+    el.dataset.state = s.state;
+    el.querySelector('.station-doing').textContent = s.state === 'running' ? s.current_action || 'working'
+      : s.state === 'error' ? 'error' : s.queue_len > 0 ? `queued ${s.queue_len}` : 'idle';
+    if (s.state === 'running' && was && was !== 'running') carry(i + 1);
+  });
+  const busy = S.agents.filter(a => a.snapshot.state === 'running').length;
+  setCount('agents', busy);
+  $('cancel-all').disabled = !busy;
+  $('relay').textContent = `Relay ${S.relay.enabled ? 'on' : 'off'} · ${S.relay.max_hops} hops`;
+}
+
+function carry(to) {
+  const stations = $('line').querySelectorAll('.station');
+  const at = i => `translateX(${stations[i].offsetLeft}px)`;
+  if (!prefers('reduced-motion: reduce').matches) {
+    $('carrier').animate([
+      { transform: at(lastStation), opacity: 1 },
+      { transform: at(to), opacity: 1, offset: 0.85 },
+      { transform: at(to), opacity: 0 },
+    ], { duration: 800, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+  }
+  lastStation = to;
+}
+
+function elapsed(s) {
+  if (s.state !== 'running') return 'Not running';
+  const sec = Math.max(0, Math.floor((Date.now() - Date.parse(s.started_at)) / 1000));
+  return `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s`;
+}
+
+// Panels are built once and updated in place, so a focused Cancel button stays focused while an agent streams.
+const panels = {};
+function buildAgentPanels() {
+  $('agent-tabs').replaceChildren(...S.agents.map(({ meta }) =>
+    h('a', { role: 'tab', id: 'agent-tab-' + meta.id, href: '#agents/' + meta.id, 'aria-controls': 'agent-panel-' + meta.id }, meta.display)));
+  const kv = (label, dd) => h('div', null, h('dt', null, label), dd);
+  $('agent-panels').replaceChildren(...S.agents.map(({ meta }) => {
+    const p = panels[meta.id] = {
+      state: h('dd'), elapsed: h('dd'), channel: h('dd'), session: h('dd'), queue: h('dd'), action: h('dd'),
+      error: h('p', { class: 'error' }),
+      usage: h('div'),
+      cancel: h('button', { type: 'button', class: 'btn btn--danger', 'aria-label': `Cancel ${meta.display}`, onclick: () => cancel(meta.id) }, 'Cancel'),
+      log: h('pre', { class: 'log', tabindex: '0', 'aria-label': `${meta.display} live activity` }),
+      // No choices means the agent's CLI picks the model.
+      model: S.models[meta.id]?.length
+        ? h('select', { class: 'select', 'aria-label': `${meta.display} model`, onchange: e => setModel(meta.id, e.target.value) },
+            ...S.models[meta.id].map(m => h('option', { value: m }, m)))
+        : h('span', null, 'Chosen by its CLI'),
+    };
+    return p.root = h('article', {
+      class: 'agent', role: 'tabpanel', id: 'agent-panel-' + meta.id, 'aria-labelledby': 'agent-tab-' + meta.id, 'data-station': station(meta.id),
+    },
+    h('header', { class: 'card agent-head' },
+      h('div', { class: 'row agent-title' },
+        h('span', { class: 'station-no' }, stationNo(stationIndex(meta.id))),
+        h('h2', { class: 'title' }, meta.display),
+        h('span', { class: 'tag' }, meta.perm_badge),
+        h('span', { class: 'muted' }, meta.role)),
+      p.usage,
+      p.cancel,
+      h('dl', { class: 'kv' },
+        kv('Model', h('dd', null, p.model)), kv('State', p.state), kv('Elapsed', p.elapsed), kv('Channel', p.channel),
+        kv('Session', p.session), kv('Queue', p.queue), kv('Doing', p.action)),
+      p.error),
+    h('section', { class: 'card activity' }, h('h3', { class: 'card-head' }, 'Live activity'), p.log));
+  }));
+}
+
+// Each subscription window is one bar from 0 to 100% used; the label, figure and reset time beside it are its text alternative.
+function renderUsage(p, meta) {
+  const u = S.usage?.[meta.id];
+  if (p.usageShown === u && p.usage.hasChildNodes()) return;
+  p.usageShown = u;
+  if (!u) {
+    p.usage.replaceChildren(h('p', { class: 'muted' }, 'Loading subscription usage. This can take up to 45 seconds.'));
+    return;
+  }
+  p.usage.replaceChildren(h('div', { class: 'stack' },
+    !!u.error && h('p', { class: 'error' }, 'Usage unavailable: ' + u.error),
+    u.limits?.length > 0 && h('ul', { class: 'usage', 'aria-label': `${meta.display} subscription usage` }, u.limits.map(l => {
+      const fill = h('b');
+      fill.style.width = l.used + '%';
+      return h('li', null,
+        h('span', { class: 'label' }, l.label),
+        h('span', { class: 'usage-bar', 'aria-hidden': 'true' }, fill),
+        h('span', { class: 'num' }, h('strong', null, Math.round(l.used) + '%'), ' used'),
+        h('span', { class: 'hint' }, l.note));
+    })),
+    u.notes?.length > 0 && h('p', { class: 'hint' }, u.notes.join(' · '))));
+}
+
+function renderAgents() {
+  if (!S.agents.every(a => panels[a.meta.id])) buildAgentPanels();
+  for (const { meta, snapshot: s } of S.agents) {
+    const p = panels[meta.id];
+    const selected = meta.id === S.selAgent;
+    const tab = $('agent-tab-' + meta.id);
+    tab.setAttribute('aria-selected', selected);
+    tab.tabIndex = selected ? 0 : -1;
+    p.root.hidden = !selected;
+    if (!selected) continue;
+
+    if (p.model.tagName === 'SELECT' && document.activeElement !== p.model) p.model.value = s.model;
+    p.cancel.disabled = s.state !== 'running' && !s.queue_len;
+    p.state.textContent = s.state;
+    p.elapsed.textContent = elapsed(s);
+    p.channel.textContent = s.channel_name ? '#' + s.channel_name : 'None';
+    p.session.textContent = s.session_id || 'None';
+    p.queue.textContent = s.queue_len;
+    p.action.textContent = s.current_action || 'Idle';
+    p.error.textContent = s.last_error ? 'Last error: ' + s.last_error : '';
+    renderUsage(p, meta);
+
+    const text = (s.activities || [])
+      .map(a => `[${a.timestamp}]${a.channel ? ' #' + a.channel : ''} ${a.text}`).join('\n')
+      || `No activity yet for @${meta.id}. Mention @${meta.id} in Chat to wake it.`;
+    if (p.log.textContent !== text) {
+      const stick = nearBottom(p.log, 40);
+      p.log.textContent = text;
+      if (stick) p.log.scrollTop = p.log.scrollHeight;
+    }
+  }
+}
+
+// ---- Runs: every column sorts from its heading and filters from the row under it ----
+
+const RUN_COLS = [
+  { key: 'id', label: 'Run', num: true }, { key: 'agent', label: 'Agent', pick: true }, { key: 'status', label: 'Status', pick: true },
+  { key: 'channel_name', label: 'Channel', pick: true }, { key: 'hop', label: 'Hop', num: true },
+  { key: 'started_at', label: 'Started' }, { key: 'finished_at', label: 'Finished' },
+  { key: 'input_tokens', label: 'Tokens in', num: true }, { key: 'cached_tokens', label: 'Cached', num: true }, { key: 'output_tokens', label: 'Out', num: true },
+  { key: 'note', label: 'Summary' },
+];
+const runView = { sort: 'id', desc: true, filter: {} };
+const runNote = r => (r.error || r.summary || '').replace(/[*`#]/g, '').replace(/\s+/g, ' ');
+const runValue = (r, key) => (key === 'note' ? runNote(r) : r[key] ?? '');
+// A list column matches exactly, a number column is a minimum, and a text column matches any part.
+const runMatches = r => RUN_COLS.every(c => {
+  const want = runView.filter[c.key];
+  const v = runValue(r, c.key);
+  return !want || (c.pick ? v === want : c.num ? v >= Number(want) : String(v).toLowerCase().includes(want.toLowerCase()));
+});
+
+function clearRunFilters() {
+  runView.filter = {};
+  for (const el of $('runs-head').querySelectorAll('.filters [data-key]')) el.value = '';
+  renderRuns();
+}
+
+function buildRunHead() {
+  const sortBy = c => () => {
+    // A number column starts from its largest value, a text column from A.
+    runView.desc = runView.sort === c.key ? !runView.desc : !!c.num;
+    runView.sort = c.key;
+    renderRuns();
+  };
+  const filter = c => {
+    const el = c.pick
+      ? h('select', { class: 'select', 'data-key': c.key, 'aria-label': `Filter by ${c.label}` }, h('option', { value: '' }, 'All'))
+      : h('input', { class: 'input', 'data-key': c.key, type: c.num ? 'number' : 'search', min: c.num ? '0' : null, placeholder: c.num ? '\u2265' : 'contains', 'aria-label': c.num ? `Minimum ${c.label}` : `${c.label} contains` });
+    el.addEventListener('input', () => {
+      runView.filter[c.key] = el.value.trim();
+      renderRuns();
+    });
+    return el;
+  };
+  $('runs-head').replaceChildren(
+    h('tr', null, RUN_COLS.map(c => h('th', { class: c.num && 'num', 'data-key': c.key }, h('button', { type: 'button', class: 'sort', onclick: sortBy(c) }, c.label)))),
+    h('tr', { class: 'filters' }, RUN_COLS.map(c => h('th', { 'data-label': c.label }, filter(c)))));
+}
+
+// Redrawn only when the runs or the view change, so a text selection survives an agent that is streaming.
+let runsShown;
+function renderRuns() {
+  const key = JSON.stringify([S.runs, runView]);
+  if (key === runsShown) return;
+  runsShown = key;
+  if (!$('runs-head').hasChildNodes()) buildRunHead();
+  for (const th of $('runs-head').querySelectorAll('th[data-key]')) {
+    if (th.dataset.key === runView.sort) th.setAttribute('aria-sort', runView.desc ? 'descending' : 'ascending');
+    else th.removeAttribute('aria-sort');
+  }
+  for (const sel of $('runs-head').querySelectorAll('select')) {
+    const values = [...new Set(S.runs.map(r => runValue(r, sel.dataset.key)).filter(Boolean))].sort();
+    if (values.join('\n') === sel.dataset.values) continue;
+    sel.dataset.values = values.join('\n');
+    const chosen = sel.value;
+    sel.replaceChildren(h('option', { value: '' }, 'All'), ...values.map(v => h('option', { value: v }, v)));
+    sel.value = values.includes(chosen) ? chosen : '';
+    runView.filter[sel.dataset.key] = sel.value;
+  }
+  const rows = S.runs.filter(runMatches).toSorted((a, b) => {
+    const [x, y] = [runValue(a, runView.sort), runValue(b, runView.sort)];
+    const d = typeof x === 'number' ? x - y : String(x).localeCompare(String(y));
+    return runView.desc ? -d : d;
+  });
+  const filtered = Object.values(runView.filter).some(Boolean);
+  $('clear-run-filters').hidden = !filtered;
+
+  const cell = (label, v, cls) => h('td', { class: cls, 'data-label': label }, v);
+  const when = (label, t) => h('td', { class: 'when', 'data-label': label, title: t }, t.replace(/^\d{4}-/, '').replace(/ [A-Z]{2,5}$/, ''));
+  const sum = field => rows.reduce((n, r) => n + r[field], 0).toLocaleString();
+  $('run-totals').replaceChildren(...[['Shown', filtered ? `${rows.length} of ${S.runs.length}` : String(rows.length)], ['Tokens in', sum('input_tokens')], ['Cached', sum('cached_tokens')], ['Tokens out', sum('output_tokens')]]
+    .map(([label, v]) => h('div', null, h('dt', null, label), h('dd', { class: 'num' }, v))));
+  $('runs').replaceChildren(...rows.map(r => {
+    const note = runNote(r) || 'No summary';
+    return h('tr', null,
+      cell('Run', String(r.id), 'num'),
+      h('td', { class: 'who', 'data-label': 'Agent', 'data-station': station(r.agent) }, r.agent),
+      cell('Status', h('span', { class: 'tag', 'data-status': r.status }, r.status)),
+      cell('Channel', r.channel_name ? '#' + r.channel_name : 'No channel', 'chan'), cell('Hop', String(r.hop), 'num'),
+      when('Started', r.started_at), when('Finished', r.finished_at || 'Not finished'),
+      cell('Tokens in', r.input_tokens.toLocaleString(), 'num'), cell('Cached', r.cached_tokens.toLocaleString(), 'num'), cell('Out', r.output_tokens.toLocaleString(), 'num'),
+      h('td', { class: 'wrap', 'data-label': 'Summary', title: note }, note));
+  }));
+  if (!rows.length) {
+    $('runs').append(h('tr', null, h('td', { colspan: String(RUN_COLS.length), class: 'muted' },
+      S.runs.length ? 'No runs match these filters.' : 'No runs recorded yet.')));
+  }
+}
+
+function setAgents(data) {
+  S.agents = data.agents;
+  if (!S.agents.some(a => a.meta.id === S.selAgent)) S.selAgent = S.agents[0]?.meta.id || '';
+  MENTION = new RegExp(`(?<![\\w.-])(@(?:${S.agents.map(a => a.meta.id).concat('all').join('|')}))\\b`, 'gi');
+  S.models = data.models || {};
+  S.relay = data.relay;
+  S.runs = data.runs || [];
+  renderLine();
+  renderAgents();
+  renderRuns();
+}
+
+// A streaming agent emits an event per output line; refetch at most five times a second.
+let agentsTimer = null;
+function queueAgents() {
+  agentsTimer ??= setTimeout(() => {
+    agentsTimer = null;
+    api('GET', '/api/agents').then(setAgents, () => {}); // a dropped connection is already shown by the status indicator
+  }, 200);
+}
+
+async function loadUsage() {
+  S.usage = {};
+  renderAgents();
+  $('refresh-usage').disabled = true;
+  try {
+    S.usage = (await api('GET', '/api/usage')).usage;
+  } catch (err) {
+    S.usage = Object.fromEntries(S.agents.map(a => [a.meta.id, { error: err.message }]));
+  } finally {
+    $('refresh-usage').disabled = false;
+    renderAgents();
+  }
+}
+
+async function setModel(id, model) {
+  try {
+    await api('POST', `/api/agents/${id}/model`, { model });
+    toast(`@${id} uses ${model} from its next run.`);
+  } catch (err) {
+    fail(err);
+  }
+}
+
+async function cancel(id) {
+  try {
+    const { canceled } = await api('POST', `/api/agents/${id}/cancel`, {});
+    toast(id === 'all' ? `Canceled ${canceled} active agent(s).` : canceled ? `Canceled @${id}.` : `@${id} is idle.`);
+  } catch (err) {
+    fail(err);
+  }
+}
+
+// ---- Board: the built-in issue board, in backlog rank order. ----
+
+function renderBoard() {
+  const { space, issues, error } = S.issues;
+  const columns = S.issues.columns || [];
+  const all = issues || [];
+  const epics = Object.fromEntries(all.filter(i => i.type === 'epic').map(i => [i.key, i.title]));
+  const open = all.filter(i => i.status !== columns.at(-1)).length;
+  $('board-note').className = error ? 'error' : 'caption';
+  $('board-note').textContent = error ? `Issue board unavailable: ${error}`
+    : all.length ? `${space} · ${open} open of ${all.length} · backlog order${matchMedia('(pointer: fine)').matches ? ' · drag a card to move it' : ''}` : '';
+  setCount('board', open);
+  const move = async (key, status) => {
+    try {
+      await api('PATCH', '/api/issues/' + encodeURIComponent(key), { status });
+      await loadBoard();
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const card = issue => h('button', {
+    type: 'button', class: 'spec', 'data-type': issue.type, draggable: 'true',
+    onclick: () => openIssue(issue),
+    ondragstart: e => e.dataTransfer.setData('text/plain', issue.key),
+  },
+  h('b', null, issue.title),
+  epics[issue.parent] && h('span', { class: 'spec-epic' }, epics[issue.parent]),
+  h('span', { class: 'spec-foot' },
+    h('span', { class: 'spec-badge', title: issue.type }, issue.type),
+    h('small', null, issue.key),
+    h('span', { class: 'spec-pri', 'data-pri': issue.priority }, issue.priority)));
+  const blank = !error && !all.length;
+  $('board').replaceChildren(
+    ...(blank ? [h('div', { class: 'empty' },
+      h('p', { class: 'empty-title' }, 'The backlog is empty.'),
+      h('p', { class: 'muted' }, 'Write the first issue and hand it to the team.'),
+      h('button', { type: 'button', class: 'btn', onclick: newIssueDialog }, 'New issue'))] : []),
+    ...columns.map(col => {
+      const mine = all.filter(i => i.status === col);
+      return h('div', {
+        class: 'column',
+        ondragover: e => { e.preventDefault(); e.currentTarget.dataset.over = ''; },
+        ondragleave: e => delete e.currentTarget.dataset.over,
+        ondrop: e => {
+          e.preventDefault();
+          delete e.currentTarget.dataset.over;
+          const key = e.dataTransfer.getData('text/plain');
+          if (all.some(i => i.key === key && i.status !== col)) move(key, col);
+        },
+      },
+      h('h3', { class: 'card-head' }, col, h('span', { class: 'count' }, String(mine.length))),
+      mine.length ? mine.map(card) : h('p', { class: 'muted column-empty' }, 'Empty'));
+    }));
+}
+
+// A link is stored once, on the issue it starts from; name it from this issue's side.
+const linkLabel = l => l.outgoing ? l.type : ({ blocks: 'blocked by', duplicates: 'duplicated by' })[l.type] || l.type;
+
+async function openIssue(issue) {
+  try {
+    showIssue(await api('GET', '/api/issues/' + encodeURIComponent(issue.key)));
+  } catch (err) {
+    fail(err);
+  }
+}
+
+const options = (values, selected) => values.map(v => h('option', { value: v, selected: v === selected }, v || 'None'));
+
+function showIssue(d) {
+  const issue = d.issue;
+  const all = S.issues.issues || [];
+  const path = '/api/issues/' + encodeURIComponent(issue.key);
+  const titleOf = key => (all.find(i => i.key === key) || {}).title || '';
+  const section = (title, ...kids) => h('section', null, h('h3', { class: 'card-head' }, title), kids);
+  const rows = (items, row) => items.length ? h('ul', { class: 'issue-rows' }, items.map(row)) : h('p', { class: 'muted' }, 'None');
+  const field = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value || '—'));
+  const save = async (method, url, body) => {
+    try {
+      showIssue(await api(method, url, body));
+      loadBoard();
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const pick = (name, values, selected) => h('select', {
+    class: 'select', 'aria-label': name, onchange: ev => save('PATCH', path, { [name]: ev.target.value }),
+  }, options(values, selected));
+
+  const text = h('textarea', { class: 'input', rows: 3, maxlength: 20000, placeholder: 'Add a comment', 'aria-label': 'Add a comment' });
+  const form = h('form', {
+    class: 'issue-comment',
+    onsubmit: ev => {
+      ev.preventDefault();
+      if (text.value.trim()) save('POST', path + '/comments', { text: text.value });
+    },
+  }, text, h('button', { type: 'submit', class: 'btn btn--sm' }, 'Save comment'));
+
+  const main = h('div', { class: 'issue-main' },
+    section('Description', h('div', { class: 'issue-desc', tabindex: 0 }, md(d.html))),
+    (d.children || []).length > 0 && section('Child issues', rows(d.children, c =>
+      h('li', null, h('span', { class: 'spec-badge', 'data-type': c.type }, c.type), h('small', null, c.key), h('span', null, c.title), h('small', null, c.status)))),
+    section('Linked issues', rows(d.links || [], l =>
+      h('li', null, h('span', { class: 'issue-chip' }, linkLabel(l)), h('small', null, l.issue), h('span', null, titleOf(l.issue))))),
+    section('Comments', rows(d.comments || [], c =>
+      h('li', { class: 'issue-note' }, h('small', null, `${c.who} · ${new Date(c.at * 1000).toLocaleString('sv')}`), h('p', null, c.text))), form));
+
+  const above = all.filter(i => i.key !== issue.key).map(i => i.key);
+  const side = h('dl', { class: 'issue-side' },
+    field('Status', pick('status', S.issues.columns || [], issue.status)),
+    field('Priority', pick('priority', S.issues.priorities || [], issue.priority)),
+    field('Type', issue.type),
+    field('Parent', issue.parent && `${issue.parent} · ${titleOf(issue.parent)}`),
+    field('Backlog rank', `${issue.rank} of ${all.length}`),
+    field('Move above', h('select', { class: 'select', 'aria-label': 'Move above', onchange: ev => save('PATCH', path, { before: ev.target.value === 'bottom' ? '' : ev.target.value }) },
+      h('option', { value: '', selected: true, disabled: true }, 'Choose…'), above.map(k => h('option', { value: k }, `${k} · ${titleOf(k)}`)), h('option', { value: 'bottom' }, 'Bottom of the backlog'))),
+    field('Git branch', issue.branch));
+
+  openModal(`${issue.key} · ${issue.title}`, h('div', { class: 'issue', 'data-type': issue.type }, main, side),
+    h('button', {
+      type: 'button',
+      class: 'btn',
+      onclick: async () => {
+        try {
+          await openChannel(issue.channel, issue.branch);
+          $('modal').close();
+        } catch (err) {
+          fail(err);
+        }
+      },
+    }, 'Open in Chat'));
+}
+
+function newIssueDialog() {
+  const all = S.issues.issues || [];
+  const input = (label, el) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), el);
+  const type = h('select', { class: 'select' }, options(S.issues.types || [], 'story'));
+  const title = h('input', { class: 'input', required: true, maxlength: 200 });
+  const parent = h('select', { class: 'select' }, h('option', { value: '' }, 'None'), all.map(i => h('option', { value: i.key }, `${i.key} · ${i.title}`)));
+  const description = h('textarea', { class: 'input', rows: 8, maxlength: 100000, placeholder: 'Markdown. State acceptance criteria as Given / When / Then.' });
+  const form = h('form', {
+    class: 'stack',
+    onsubmit: async ev => {
+      ev.preventDefault();
+      try {
+        showIssue(await api('POST', '/api/issues', { type: type.value, title: title.value, parent: parent.value, description: description.value }));
+        loadBoard();
+      } catch (err) {
+        fail(err);
+      }
+    },
+  }, input('Type', type), input('Title', title), input('Parent', parent), input('Description', description),
+    h('button', { type: 'submit', class: 'btn' }, 'Create issue'));
+  openModal('New issue', form);
+  title.focus();
+}
+
+async function loadBoard() {
+  try {
+    const issues = await api('GET', '/api/issues');
+    if (JSON.stringify(issues) === JSON.stringify(S.issues)) return;
+    S.issues = issues;
+    renderBoard();
+  } catch (err) {
+    fail(err);
+  }
+}
+
+// ---- Changes: the diff against main of the factory checkout and of every worktree ----
+
+const sameFile = (a, b) => a && b && a.repo === b.repo && a.path === b.path;
+// "feat/x/api" reads as "api · feat/x".
+const repoLabel = repo => repo.includes('/') ? `${repo.slice(repo.lastIndexOf('/') + 1)} \u00b7 ${repo.slice(0, repo.lastIndexOf('/'))}` : repo;
+
+const splitRepo = repo => {
+  const i = repo.lastIndexOf('/');
+  return i < 0 ? ['factory root', repo] : [repo.slice(0, i), repo.slice(i + 1)];
+};
+const grouped = (items, key) => [...Map.groupBy(items, key)];
+
+// The list is redrawn on every refresh, so what the reader collapsed is kept here.
+const changeClosed = new Set();
+const changeGroup = (key, label, count, kids) => h('details', {
+  open: !changeClosed.has(key) && '',
+  ontoggle: e => changeClosed[e.target.open ? 'delete' : 'add'](key),
+}, h('summary', { class: 'nav-group', title: label }, `${label} (${count})`), kids);
+
+const changeLink = (repo, f) => h('a', {
+  href: '#changes',
+  title: f.path,
+  'aria-current': sameFile(S.changeSel, { repo, path: f.path }) ? 'page' : null,
+  onclick: e => {
+    e.preventDefault();
+    const link = e.currentTarget;
+    $('change-files').querySelector('[aria-current]')?.removeAttribute('aria-current');
+    link.setAttribute('aria-current', 'page');
+    for (let group = link.closest('details'); group; group = group.parentElement.closest('details')) group.open = true;
+    link.scrollIntoView({ block: 'nearest' });
+    S.changeSel = { repo, path: f.path };
+    diffShown = null;
+    $('diff').scrollTop = 0;
+    loadDiff().catch(fail);
+  },
+},
+h('span', { class: 'name' }, f.path.slice(f.path.lastIndexOf('/') + 1)),
+h('span', { class: 'caption num' }, f.untracked ? 'new' : f.binary ? 'binary'
+  : [h('span', { class: 'add' }, `+${f.added}`), ' ', h('span', { class: 'del' }, `\u2212${f.removed}`)]));
+
+// Folders first, then the files of this folder, as a file manager lists them.
+function changeTree(repo, files, folder = '') {
+  const nameEnd = f => f.path.indexOf('/', folder.length);
+  const folders = grouped(files.filter(f => nameEnd(f) >= 0), f => f.path.slice(folder.length, nameEnd(f)))
+    .sort(([a], [b]) => a.localeCompare(b));
+  return [
+    ...folders.map(([name, inside]) =>
+      changeGroup(`dir:${repo}:${folder}${name}/`, name, inside.length, changeTree(repo, inside, `${folder}${name}/`))),
+    ...files.filter(f => nameEnd(f) < 0).map(f => changeLink(repo, f)),
+  ];
+}
+
+function renderChangeFiles() {
+  $('change-files').replaceChildren(...grouped(S.changes, r => splitRepo(r.repo)[0]).map(([worktree, repos]) =>
+    changeGroup(`worktree:${worktree}`, worktree, repos.reduce((n, r) => n + r.files.length, 0), repos.map(({ repo, files }) =>
+      changeGroup(`repo:${repo}`, splitRepo(repo)[1], files.length, changeTree(repo, files))))));
+}
+
+// The diff is the server's own markup: source text is HTML-escaped there before the highlight spans are added.
+let diffShown;
+async function loadDiff() {
+  const sel = S.changeSel;
+  $('diff-title').textContent = sel ? `${repoLabel(sel.repo)} \u00b7 ${sel.path}` : 'No changes';
+  if (!sel) {
+    diffShown = null;
+    $('diff').replaceChildren(h('div', { class: 'empty' },
+      h('p', { class: 'empty-title' }, 'Level with main.'),
+      h('p', { class: 'muted' }, 'Nothing differs from main in the factory checkout or in any worktree. Edits appear here as agents make them.')));
+    return;
+  }
+  const { html } = await api('GET', `/api/changes/file?repo=${encodeURIComponent(sel.repo)}&path=${encodeURIComponent(sel.path)}`);
+  if (sel !== S.changeSel || html === diffShown) return;
+  diffShown = html;
+  const top = $('diff').scrollTop;
+  $('diff').innerHTML = html;
+  $('diff').scrollTop = top;
+}
+
+async function loadChanges() {
+  const { repos } = await api('GET', '/api/changes');
+  // An unchanged list is left alone, so keyboard focus and hover survive the refresh.
+  const unchanged = JSON.stringify(repos) === JSON.stringify(S.changes);
+  S.changes = repos;
+  const all = repos.flatMap(r => r.files.map(f => ({ repo: r.repo, path: f.path })));
+  S.changeSel = all.find(f => sameFile(f, S.changeSel)) ? S.changeSel : all[0] || null;
+  setCount('changes', all.length);
+  if (!unchanged) renderChangeFiles();
+  await loadDiff();
+}
+
+// Agents emit an event per output line; while the tab is open, look for new edits at most every two seconds.
+let changesTimer = null;
+function queueChanges() {
+  if (S.tab !== 'changes') return;
+  changesTimer ??= setTimeout(() => {
+    changesTimer = null;
+    loadChanges().catch(() => {});
+  }, 2000);
+}
+
+// ---- Tabs, live events, boot ----
+
+function switchTab(tab) {
+  S.tab = tab;
+  for (const name of TABS) {
+    if (name === tab) $('tabbtn-' + name).setAttribute('aria-current', 'page');
+    else $('tabbtn-' + name).removeAttribute('aria-current');
+    $('tab-' + name).hidden = name !== tab;
+  }
+  if (tab === 'chat') $('input').focus();
+  if (tab === 'board') loadBoard();
+  if (tab === 'agents' && !S.usage) loadUsage();
+  if (tab === 'changes') loadChanges().catch(fail);
+}
+
+function setConn(ok) {
+  $('conn').textContent = ok ? 'Live' : 'Reconnecting';
+  $('conn').classList.toggle('is-stale', !ok);
+}
+
+// A restarted coordinator has a new token, so the stream is refused for good; reload once it is back.
+function recover() {
+  fetch('/healthz').then(r => (r.ok ? location.reload() : setTimeout(recover, 3000)), () => setTimeout(recover, 3000));
+}
+
+function connect() {
+  const es = new EventSource('/api/events?token=' + TOKEN);
+  es.onopen = () => {
+    setConn(true);
+    // Catch up on whatever happened while the stream was down.
+    loadChannels().then(() => loadMessages(false)).catch(() => {});
+    queueAgents();
+  };
+  es.onerror = () => {
+    setConn(false);
+    if (es.readyState === EventSource.CLOSED) setTimeout(recover, 3000);
+  };
+  es.addEventListener('snapshot', () => {
+    queueAgents();
+    queueChanges();
+  });
+  es.addEventListener('message', e => {
+    loadChannels().catch(() => {});
+    if (JSON.parse(e.data).channel_id === S.active) loadMessages(false);
+    queueAgents();
+    queueChanges();
+  });
+  es.addEventListener('channels', () => {
+    loadChannels().catch(() => {});
+    queueAgents();
+  });
+}
+
+async function boot() {
+  const scrollbarHide = new WeakMap();
+  document.addEventListener('scroll', e => {
+    const scroller = e.target.documentElement || e.target;
+    scroller.dataset.scrolling = '';
+    clearTimeout(scrollbarHide.get(scroller));
+    scrollbarHide.set(scroller, setTimeout(() => delete scroller.dataset.scrolling, 1000));
+  }, { capture: true, passive: true });
+  document.addEventListener('keydown', e => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && TABS[e.key - 1]) {
+      e.preventDefault();
+      go(TABS[e.key - 1]);
+    }
+    const step = { j: 1, k: -1 }[e.key];
+    if (step && S.tab === 'changes' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('input, textarea, select, dialog')) {
+      const links = [...$('change-files').querySelectorAll('a')];
+      links[links.findIndex(a => a.hasAttribute('aria-current')) + step]?.click();
+    }
+  });
+  // Agent tabs are one tab stop; the arrow keys move between them.
+  $('agent-tabs').addEventListener('keydown', e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, ' ': 0 }[e.key]; // Space activates a tab; a link alone only takes Enter
+    if (step === undefined) return;
+    e.preventDefault();
+    const tabs = [...e.currentTarget.children];
+    const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+    next.focus();
+    next.click();
+  });
+
+  $('composer').addEventListener('submit', e => { e.preventDefault(); send(); });
+  $('input').addEventListener('input', updateHint);
+  $('input').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  });
+  $('feed').addEventListener('scroll', () => { if (nearBottom($('feed'), 80)) $('jump').hidden = true; });
+  $('jump').addEventListener('click', () => { $('feed').scrollTop = $('feed').scrollHeight; });
+  $('new-channel').addEventListener('click', newChannelDialog);
+  $('edit-branch').addEventListener('click', editBranch);
+  $('archive').addEventListener('click', archive);
+  $('help').addEventListener('click', openHelp);
+  $('modal-close').addEventListener('click', () => $('modal').close());
+  $('reload-board').addEventListener('click', loadBoard);
+  $('new-issue').addEventListener('click', newIssueDialog);
+  $('reload-changes').addEventListener('click', () => loadChanges().catch(fail));
+  $('cancel-all').addEventListener('click', () => cancel('all'));
+  $('refresh-usage').addEventListener('click', loadUsage);
+  $('clear-run-filters').addEventListener('click', clearRunFilters);
+
+  try {
+    const b = await api('GET', '/api/bootstrap');
+    S.project = b.project;
+    $('wordmark').textContent = S.project;
+    document.title = `${S.project} · Beltwright`;
+    setChannels(b.channels || [], true);
+    setAgents(b);
+    route();
+    loadBoard();
+  } catch (err) {
+    fail(err);
+  }
+  window.addEventListener('hashchange', route);
+  connect();
+  let boardPoll = false;
+  setInterval(async () => {
+    if (S.tab !== 'board' || boardPoll || $('modal').open) return;
+    boardPoll = true;
+    try { await loadBoard(); } finally { boardPoll = false; }
+  }, 2000);
+  setInterval(() => {
+    for (const { meta, snapshot } of S.agents) if (panels[meta.id]) panels[meta.id].elapsed.textContent = elapsed(snapshot);
+  }, 1000);
+  $('input').focus();
+}
+
+document.addEventListener('DOMContentLoaded', boot);

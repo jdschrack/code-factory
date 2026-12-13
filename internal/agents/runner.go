@@ -1,0 +1,1154 @@
+package agents
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jdschrack/code-factory/internal/store"
+)
+
+// RunState describes the live runtime state of an agent worker.
+type RunState string
+
+const (
+	StateIdle    RunState = "idle"
+	StateRunning RunState = "running"
+	StateError   RunState = "error"
+)
+
+// ActivityEntry is a single live log line kept in an agent's ring buffer.
+type ActivityEntry struct {
+	Timestamp string `json:"timestamp"`
+	Channel   string `json:"channel"`
+	Text      string `json:"text"`
+}
+
+// Snapshot is an immutable point-in-time view of an agent worker for the UI.
+type Snapshot struct {
+	Agent         AgentID         `json:"agent"`
+	State         RunState        `json:"state"`
+	ChannelName   string          `json:"channel_name"`
+	CurrentAction string          `json:"current_action"`
+	QueueLen      int             `json:"queue_len"`
+	SessionID     string          `json:"session_id"`
+	StartedAt     time.Time       `json:"started_at"`
+	LastError     string          `json:"last_error"`
+	Model         string          `json:"model"`
+	Activities    []ActivityEntry `json:"activities"`
+}
+
+// EventKind identifies notifications emitted from background workers to the UI.
+type EventKind int
+
+const (
+	EventSnapshot EventKind = iota
+	EventMessagePosted
+	// EventChannelsChanged covers channel create/archive, branch binding and relay config edits.
+	EventChannelsChanged
+)
+
+// String is the SSE event name for the kind.
+func (k EventKind) String() string {
+	return [...]string{"snapshot", "message", "channels"}[k]
+}
+
+// Event notifies the UI of worker progress or newly persisted messages.
+type Event struct {
+	Kind      EventKind `json:"kind"`
+	Agent     AgentID   `json:"agent"`
+	ChannelID int64     `json:"channel_id"`
+}
+
+type wakeTask struct {
+	ChannelID    int64
+	TriggerMsgID int64
+	Hop          int
+}
+
+type agentWorkerState struct {
+	mu          sync.Mutex
+	state       RunState
+	channelName string
+	action      string
+	sessionID   string
+	startedAt   time.Time
+	lastError   string
+	activities  []ActivityEntry
+	cancel      context.CancelFunc
+}
+
+const maxActivityEntries = 200
+
+// Auto-relay hop depth: the default, and the most /relay accepts.
+const (
+	DefaultMaxHops = 40
+	MaxHopsLimit   = 200
+)
+
+// Hand-offs posted within this window reach the agent as one turn, so it replies and hands off once instead of once per mention.
+// shortcut: a fixed wait, not a reset-on-new-message debounce; upgrade if hand-offs to one agent often land further apart than this.
+var relaySettle = 5 * time.Second
+
+// Manager coordinates one FIFO worker goroutine per agent and auto-relay.
+type Manager struct {
+	store       *store.Store
+	factoryRoot string
+
+	rootCtx    context.Context
+	rootCancel context.CancelFunc
+	wg         sync.WaitGroup
+
+	queues  map[AgentID]chan wakeTask
+	workers map[AgentID]*agentWorkerState
+
+	cfgMu        sync.RWMutex
+	relayEnabled bool
+	maxHops      int
+	models       map[AgentID]string
+
+	rulesMu   sync.Mutex
+	rulesSent map[string]string
+
+	events chan Event
+
+	subMu   sync.Mutex
+	subs    map[uint64]chan Event
+	nextSub uint64
+}
+
+// NewManager constructs and starts the background worker pool, one worker per agent in AllAgents.
+func NewManager(st *store.Store, factoryRoot string) *Manager {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Manager{
+		store:        st,
+		factoryRoot:  factoryRoot,
+		rootCtx:      ctx,
+		rootCancel:   cancel,
+		queues:       make(map[AgentID]chan wakeTask, len(AllAgents)),
+		workers:      make(map[AgentID]*agentWorkerState, len(AllAgents)),
+		relayEnabled: true,
+		maxHops:      DefaultMaxHops,
+		models:       make(map[AgentID]string, len(Models)),
+		rulesSent:    map[string]string{},
+		events:       make(chan Event, 256),
+	}
+
+	if v, _ := st.Setting("relay_enabled"); v != "" {
+		m.relayEnabled = v == "true"
+	}
+	if n, err := strconv.Atoi(first(st.Setting("max_hops"))); err == nil && n >= 0 && n <= MaxHopsLimit {
+		m.maxHops = n
+	}
+	for id, choices := range Models {
+		if len(choices) == 0 {
+			continue
+		}
+		m.models[id] = choices[0]
+		if v, _ := st.Setting("model." + string(id)); slices.Contains(choices, v) {
+			m.models[id] = v
+		}
+	}
+	for _, id := range AllAgents {
+		m.queues[id] = make(chan wakeTask, 32)
+		m.workers[id] = &agentWorkerState{state: StateIdle}
+	}
+	for _, id := range AllAgents {
+		m.wg.Add(1)
+		go m.runWorker(id)
+	}
+	return m
+}
+
+// Events returns a read-only channel of UI update notifications.
+func (m *Manager) Events() <-chan Event {
+	return m.events
+}
+
+// Subscribe registers an extra event listener (a browser tab, an SSE reconnect); call the returned func to stop.
+func (m *Manager) Subscribe() (<-chan Event, func()) {
+	ch := make(chan Event, 256)
+	m.subMu.Lock()
+	if m.subs == nil {
+		m.subs = map[uint64]chan Event{}
+	}
+	m.nextSub++
+	id := m.nextSub
+	m.subs[id] = ch
+	m.subMu.Unlock()
+	return ch, func() {
+		m.subMu.Lock()
+		if _, ok := m.subs[id]; ok {
+			delete(m.subs, id)
+			close(ch)
+		}
+		m.subMu.Unlock()
+	}
+}
+
+// Notify tells every connected UI about a change made outside the workers (a slash command, a web request).
+func (m *Manager) Notify(ev Event) {
+	m.emit(ev)
+}
+
+// emit never blocks a worker: a listener with a full buffer misses the event and catches up on its 1s poll.
+func (m *Manager) emit(ev Event) {
+	select {
+	case m.events <- ev:
+	default:
+	}
+	m.subMu.Lock()
+	for _, ch := range m.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+	m.subMu.Unlock()
+}
+
+// RelayConfig returns whether auto-relay is enabled and the maximum hop depth.
+func (m *Manager) RelayConfig() (bool, int) {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.relayEnabled, m.maxHops
+}
+
+// SetRelayConfig updates auto-relay behavior.
+func (m *Manager) SetRelayConfig(enabled bool, maxHops int) {
+	m.cfgMu.Lock()
+	defer m.cfgMu.Unlock()
+	m.relayEnabled = enabled
+	if maxHops >= 0 {
+		m.maxHops = maxHops
+	}
+	_ = m.store.SetSetting("relay_enabled", strconv.FormatBool(enabled))
+	_ = m.store.SetSetting("max_hops", strconv.Itoa(m.maxHops))
+}
+
+func first(value string, _ error) string { return value }
+
+// Model returns the model the agent's next run uses; "" means its CLI decides.
+func (m *Manager) Model(id AgentID) string {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.models[id]
+}
+
+// SetModel selects one of Models[id] for the agent's next run.
+func (m *Manager) SetModel(id AgentID, model string) error {
+	if !slices.Contains(Models[id], model) {
+		return fmt.Errorf("model for %s must be one of: %s", id, fallbackList(Models[id]))
+	}
+	m.cfgMu.Lock()
+	m.models[id] = model
+	m.cfgMu.Unlock()
+	_ = m.store.SetSetting("model."+string(id), model)
+	m.Notify(Event{Kind: EventSnapshot})
+	return nil
+}
+
+func fallbackList(choices []string) string {
+	if len(choices) == 0 {
+		return "(none — this agent chooses its own model)"
+	}
+	return strings.Join(choices, ", ")
+}
+
+// Snapshot returns a copy of the current runtime snapshot for an agent.
+func (m *Manager) Snapshot(id AgentID) Snapshot {
+	model := m.Model(id)
+	w := m.workers[id]
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	acts := make([]ActivityEntry, len(w.activities))
+	copy(acts, w.activities)
+	return Snapshot{
+		Agent:         id,
+		State:         w.state,
+		ChannelName:   w.channelName,
+		CurrentAction: w.action,
+		QueueLen:      len(m.queues[id]),
+		SessionID:     w.sessionID,
+		StartedAt:     w.startedAt,
+		LastError:     w.lastError,
+		Model:         model,
+		Activities:    acts,
+	}
+}
+
+// AnyRunning reports whether any agent worker is currently executing a subprocess.
+func (m *Manager) AnyRunning() bool {
+	for _, id := range AllAgents {
+		w := m.workers[id]
+		w.mu.Lock()
+		running := w.state == StateRunning
+		w.mu.Unlock()
+		if running {
+			return true
+		}
+	}
+	return false
+}
+
+// EnqueueHumanMessage persists a human message and wakes any @mentioned agents.
+func (m *Manager) EnqueueHumanMessage(channelID int64, body string) (store.Message, []AgentID, error) {
+	msg, err := m.store.PostMessage(channelID, "YOU", body, 0, 0)
+	if err != nil {
+		return store.Message{}, nil, err
+	}
+	targets := ParseMentions(body, true, "")
+	for _, agent := range targets {
+		m.enqueue(agent, wakeTask{
+			ChannelID:    channelID,
+			TriggerMsgID: msg.ID,
+			Hop:          0,
+		})
+	}
+	m.emit(Event{Kind: EventMessagePosted, ChannelID: channelID})
+	return msg, targets, nil
+}
+
+func (m *Manager) enqueue(agent AgentID, task wakeTask) {
+	select {
+	case m.queues[agent] <- task:
+	default:
+		w := m.workers[agent]
+		w.mu.Lock()
+		w.appendActivityLocked("", "queue full; dropped wake")
+		w.mu.Unlock()
+		_, _ = m.store.PostMessage(task.ChannelID, "SYSTEM", fmt.Sprintf(
+			"%s was not woken: its queue is full. Mention it again once it is idle.", Registry[agent].Display), task.Hop, 0)
+		m.emit(Event{Kind: EventMessagePosted, ChannelID: task.ChannelID})
+	}
+	m.emit(Event{Kind: EventSnapshot, Agent: agent, ChannelID: task.ChannelID})
+}
+
+// Cancel drops an agent's queued wakes and stops its active turn; false if it had neither.
+func (m *Manager) Cancel(agent AgentID) bool {
+	stopped := false
+	for len(m.queues[agent]) > 0 {
+		select {
+		case <-m.queues[agent]:
+			stopped = true
+		default:
+		}
+	}
+	w := m.workers[agent]
+	w.mu.Lock()
+	cancel := w.cancel
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		stopped = true
+	}
+	return stopped
+}
+
+// CancelAll cancels every agent and returns how many had work to stop.
+func (m *Manager) CancelAll() int {
+	stopped := 0
+	for _, id := range AllAgents {
+		if m.Cancel(id) {
+			stopped++
+		}
+	}
+	return stopped
+}
+
+// Shutdown cancels all active runs and waits for worker goroutines to exit.
+func (m *Manager) Shutdown() {
+	m.rootCancel()
+	m.wg.Wait()
+}
+
+func (w *agentWorkerState) appendActivityLocked(channelName, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	w.activities = append(w.activities, ActivityEntry{
+		Timestamp: store.Now(),
+		Channel:   channelName,
+		Text:      text,
+	})
+	if len(w.activities) > maxActivityEntries {
+		w.activities = w.activities[len(w.activities)-maxActivityEntries:]
+	}
+}
+
+func (m *Manager) runWorker(id AgentID) {
+	defer m.wg.Done()
+	q := m.queues[id]
+	for {
+		select {
+		case <-m.rootCtx.Done():
+			return
+		case task := <-q:
+			if task.Hop == 0 || m.settle(id) {
+				m.executeTask(id, task)
+			}
+		}
+	}
+}
+
+func (m *Manager) settle(id AgentID) bool {
+	ctx, cancel := context.WithTimeout(m.rootCtx, relaySettle)
+	defer cancel()
+	w := m.workers[id]
+	w.mu.Lock()
+	w.state = StateRunning
+	w.action = "waiting for hand-offs to settle"
+	w.startedAt = time.Now()
+	w.cancel = cancel
+	w.mu.Unlock()
+	m.emit(Event{Kind: EventSnapshot, Agent: id})
+	<-ctx.Done()
+	w.mu.Lock()
+	w.state = StateIdle
+	w.action = "idle"
+	w.cancel = nil
+	w.mu.Unlock()
+	m.emit(Event{Kind: EventSnapshot, Agent: id})
+	return errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
+func (m *Manager) executeTask(id AgentID, task wakeTask) {
+	meta := Registry[id]
+	w := m.workers[id]
+
+	ch, err := m.channelByID(task.ChannelID)
+	chName := "general"
+	if err == nil {
+		chName = ch.Name
+	}
+
+	sess, err := m.store.GetSession(task.ChannelID, string(id))
+	if err != nil {
+		m.recordWorkerError(id, chName, "", fmt.Sprintf("load session: %v", err))
+		return
+	}
+
+	var delta []store.Message
+	if sess.LastSeenMsgID > 0 {
+		delta, err = m.store.ListMessagesSince(task.ChannelID, sess.LastSeenMsgID)
+	} else {
+		delta, err = m.store.ListMessages(task.ChannelID, 30)
+	}
+	if err != nil {
+		m.recordWorkerError(id, chName, sess.SessionID, fmt.Sprintf("load messages: %v", err))
+		return
+	}
+	// The watermark only moves to what this turn was shown, so messages posted mid-run arrive next wake.
+	latestID := sess.LastSeenMsgID
+	unread := delta[:0]
+	worthATurn := false
+	for _, msg := range delta {
+		latestID = max(latestID, msg.ID)
+		if msg.Sender != meta.Display {
+			unread = append(unread, msg)
+			worthATurn = worthATurn || msg.Sender != "SYSTEM"
+		}
+	}
+	delta = unread
+	// A wake whose mention was already read finds at most SYSTEM notices; those ride along with the next real message.
+	if !worthATurn {
+		m.emit(Event{Kind: EventSnapshot, Agent: id, ChannelID: task.ChannelID})
+		return
+	}
+
+	runID, err := m.store.CreateRun(task.ChannelID, string(id), task.TriggerMsgID, task.Hop)
+	if err != nil {
+		m.recordWorkerError(id, chName, sess.SessionID, fmt.Sprintf("create run: %v", err))
+		return
+	}
+
+	ctx, cancel := context.WithCancel(m.rootCtx)
+	defer cancel()
+
+	w.mu.Lock()
+	w.state = StateRunning
+	w.channelName = chName
+	w.action = "starting turn..."
+	w.sessionID = sess.SessionID
+	w.startedAt = time.Now()
+	w.lastError = ""
+	w.cancel = cancel
+	w.appendActivityLocked(chName, fmt.Sprintf("woke in #%s (hop %d)", chName, task.Hop))
+	w.mu.Unlock()
+	m.emit(Event{Kind: EventSnapshot, Agent: id, ChannelID: task.ChannelID})
+
+	rules, rulesStamp := m.sessionRules(meta, ch)
+	rulesKey := fmt.Sprintf("%d/%s", task.ChannelID, id)
+	m.rulesMu.Lock()
+	if sess.SessionID != "" && m.rulesSent[rulesKey] == rulesStamp {
+		rules = standingRules(id)
+	}
+	m.rulesMu.Unlock()
+
+	prompt := m.buildPrompt(meta, ch, rules, task.TriggerMsgID, delta)
+	reply, newSessionID, tokens, runErr := m.invokeCLI(ctx, id, ch.Name, ch.Branch, sess.SessionID, prompt)
+	_ = m.store.SetRunTokens(runID, tokens.input, tokens.cached, tokens.output)
+
+	if runErr != nil {
+		status := "failed"
+		if ctx.Err() != nil {
+			status = "killed"
+		}
+		_ = m.store.UpdateRun(runID, status, "", runErr.Error())
+		m.recordWorkerError(id, chName, newSessionID, runErr.Error())
+		_, _ = m.store.PostMessage(
+			task.ChannelID,
+			"SYSTEM",
+			fmt.Sprintf("%s %s in #%s: %s", meta.Display, status, chName, runErr.Error()),
+			task.Hop,
+			runID,
+		)
+		m.emit(Event{Kind: EventMessagePosted, ChannelID: task.ChannelID})
+		return
+	}
+
+	if strings.TrimSpace(reply) == "" {
+		reply = "(completed with empty output)"
+	}
+	posted, err := m.store.PostMessage(task.ChannelID, meta.Display, reply, task.Hop, runID)
+	if err != nil {
+		_ = m.store.UpdateRun(runID, "failed", "", err.Error())
+		m.recordWorkerError(id, chName, newSessionID, err.Error())
+		return
+	}
+	if newSessionID == "" {
+		newSessionID = sess.SessionID
+	}
+	_ = m.store.UpsertSession(task.ChannelID, string(id), newSessionID, latestID)
+	_ = m.store.UpdateRun(runID, "done", truncateLine(reply, 120), "")
+	m.rulesMu.Lock()
+	m.rulesSent[rulesKey] = rulesStamp
+	m.rulesMu.Unlock()
+
+	w.mu.Lock()
+	w.state = StateIdle
+	w.action = "idle"
+	w.cancel = nil
+	w.sessionID = newSessionID
+	w.lastError = ""
+	w.appendActivityLocked(chName, "completed turn")
+	w.mu.Unlock()
+
+	m.emit(Event{Kind: EventMessagePosted, Agent: id, ChannelID: task.ChannelID})
+	m.emit(Event{Kind: EventSnapshot, Agent: id, ChannelID: task.ChannelID})
+
+	peers := ParseMentions(reply, false, id)
+	relayOn, maxHops := m.RelayConfig()
+	relayed, _ := m.store.RelayedRunsSinceHuman(task.ChannelID)
+	switch {
+	case len(peers) == 0:
+		if task.Hop > 0 && endsWithoutNextStep(reply) {
+			_, _ = m.store.PostMessage(task.ChannelID, "SYSTEM", fmt.Sprintf(
+				"%s ended a relayed turn without a hand-off or a question. %s: if the story is not finished, mention who acts next.",
+				meta.Display, Sponsor), task.Hop, runID)
+			m.emit(Event{Kind: EventMessagePosted, ChannelID: task.ChannelID})
+		}
+	case relayOn && relayed < maxHops:
+		for _, peer := range peers {
+			m.enqueue(peer, wakeTask{
+				ChannelID:    task.ChannelID,
+				TriggerMsgID: posted.ID,
+				Hop:          task.Hop + 1,
+			})
+		}
+	default:
+		// Say so in chat: a silently dropped hand-off looks like an agent ignoring its teammate.
+		_, _ = m.store.PostMessage(task.ChannelID, "SYSTEM", fmt.Sprintf(
+			"%s mentioned %v but nobody was woken: auto-relay is %s and this channel has used %d of max_hops=%d relayed turns since %s's last message. Mention them yourself to continue, or raise it with /relay on <hops>.",
+			meta.Display, peers, map[bool]string{true: "on", false: "off"}[relayOn], relayed, maxHops, Sponsor), task.Hop, runID)
+		m.emit(Event{Kind: EventMessagePosted, ChannelID: task.ChannelID})
+	}
+}
+
+func endsWithoutNextStep(reply string) bool {
+	return !strings.Contains(reply, "?") && !strings.Contains(strings.ToLower(reply), strings.ToLower(Sponsor))
+}
+
+func (m *Manager) recordWorkerError(id AgentID, chName, sessionID, errText string) {
+	w := m.workers[id]
+	w.mu.Lock()
+	w.state = StateError
+	w.action = "error"
+	w.cancel = nil
+	if sessionID != "" {
+		w.sessionID = sessionID
+	}
+	w.lastError = errText
+	w.appendActivityLocked(chName, "ERROR: "+errText)
+	w.mu.Unlock()
+	m.emit(Event{Kind: EventSnapshot, Agent: id})
+}
+
+func (m *Manager) channelByID(channelID int64) (store.Channel, error) {
+	channels, err := m.store.ListChannels()
+	if err != nil {
+		return store.Channel{}, err
+	}
+	for _, ch := range channels {
+		if ch.ID == channelID {
+			return ch, nil
+		}
+	}
+	return store.Channel{ID: channelID, Name: "general"}, nil
+}
+
+const chatStyleRules = `
+Output style. Shape every chat reply so it can be acted on:
+1. Lead with the answer or next action: command, path, or snippet first.
+2. Number multi-step work; one bounded action per step.
+3. End with one next action doable in under two minutes.
+4. Finish the current issue before raising a new one.
+5. Restate progress each turn ("step 3 of 5 done").
+6. Give time estimates in concrete units, never "a bit".
+7. After a change, show what now works.
+8. Errors: state location, cause, and fix. No drama.
+9. Cap lists to 5 items.
+10. No preamble, no recaps, no closers.
+Exceptions: explain fully when asked to explain. Confirm before destructive actions. After three failed fixes, stop and name the doubtful assumption. If the request is ambiguous, ask one short question.
+
+`
+
+// maxPromptBytes keeps the prompt under Linux's ~128 KB limit for a single argv string.
+const maxPromptBytes = 100_000
+
+const handOffOnce = "- Hand off once. If an earlier reply of yours already handed this work to a teammate and the new messages change nothing for them, say the hand-off stands and write their name without the @.\n"
+
+const maxBystanderChars = 800
+
+func handOffRule(meta AgentMeta) string {
+	if meta.HandOff == "" {
+		return ""
+	}
+	return "- Hand-off: " + meta.HandOff + "\n" + handOffOnce
+}
+
+func standingRules(id AgentID) string {
+	return "The policies, rules and output style from your earlier turns in this session still apply.\n" +
+		"- Your final reply is posted to this channel. An @name in it wakes that teammate; a name without the @ does not.\n" +
+		handOffRule(Registry[id])
+}
+
+func teammates(prefix string) string {
+	names := make([]string, len(AllAgents))
+	for i, id := range AllAgents {
+		names[i] = prefix + string(id)
+	}
+	return strings.Join(names, ", ")
+}
+
+func (m *Manager) sessionRules(meta AgentMeta, ch store.Channel) (text, stamp string) {
+	var b strings.Builder
+	var paths []string
+	if m.factoryRoot != "" {
+		paths = policies(m.factoryRoot, ch.Branch, meta)
+		b.WriteString(bootstrap(paths))
+	}
+	b.WriteString("Rules:\n")
+	b.WriteString("- Your final reply is automatically posted to this chat channel; do NOT shell out to post messages.\n")
+	fmt.Fprintf(&b, "- Each of %s in your reply wakes that teammate to respond next, even inside backticks. Use it whenever you need them to act (never @all).\n", teammates("@"))
+	fmt.Fprintf(&b, "- To refer to a teammate without waking them, write the name without the @ sign: %s.\n", teammates(""))
+	b.WriteString(handOffRule(meta))
+	fmt.Fprintf(&b, "- Issues: the board is built in. Run `factory issue help` for the commands; `factory issue show <key>` prints an issue with its comments. Before you hand off, comment what you did on the story's issue with `factory issue comment <key> <text>`. Statuses, in order: %s.\n", strings.Join(Statuses, ", "))
+	fmt.Fprintf(&b, "- Keep the work moving until the story is done: never end a turn on a story without either a hand-off, a direct question for %s, or a statement that the story is finished. Stop for %s only when you need their decision.\n", Sponsor, Sponsor)
+	if ch.Branch != "" && len(Repos) > 0 {
+		fmt.Fprintf(&b, "- Gates: from the factory root run `factory gates %s`. It runs the gates of each changed worktree once per tree state and replays the stored result while the tree is unchanged, so quote its result lines as your evidence.\n", ch.Branch)
+	}
+	b.WriteString("- Keep responses concise, factual, and grounded in files/commands you actually observed.\n")
+	b.WriteString(chatStyleRules)
+	text = b.String()
+	stamp = text
+	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil {
+			stamp += info.ModTime().String()
+		}
+	}
+	return text, stamp
+}
+
+func changeSummary(root, branch string) string {
+	if branch == "" || !filepath.IsLocal(branch) {
+		return ""
+	}
+	var b strings.Builder
+	for _, slot := range Slots() {
+		git := func(args ...string) string {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			args = append([]string{"-C", filepath.Join(root, "worktrees", branch, slot)}, args...)
+			out, _ := exec.CommandContext(ctx, "git", args...).Output()
+			return strings.TrimSpace(string(out))
+		}
+		stat, untracked := git("diff", "--stat", "main"), git("ls-files", "--others", "--exclude-standard")
+		if stat == "" && untracked == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "[%s at %s]\n%s\n", slot, git("rev-parse", "--short", "HEAD"), stat)
+		if untracked != "" {
+			fmt.Fprintf(&b, "untracked: %s\n", strings.ReplaceAll(untracked, "\n", ", "))
+		}
+	}
+	if b.Len() > 3000 {
+		return strings.ToValidUTF8(b.String()[:3000], "") + "\n(cut; run git diff --stat main in the worktree for the rest)\n"
+	}
+	return b.String()
+}
+
+func (m *Manager) buildPrompt(meta AgentMeta, ch store.Channel, rules string, triggerMsgID int64, messages []store.Message) string {
+	for i, msg := range messages {
+		targets := ParseMentions(msg.Body, true, "")
+		forOthers := !slices.Contains(targets, meta.ID) && (len(targets) > 0 || msg.Sender != "YOU")
+		if forOthers && msg.ID != triggerMsgID && len(msg.Body) > maxBystanderChars {
+			messages[i].Body = fmt.Sprintf("%s [cut from %d characters because it is addressed to others; `factory read --channel %s --id %d` prints the full text]",
+				truncateLine(msg.Body, maxBystanderChars), len(msg.Body), ch.Name, msg.ID)
+		}
+	}
+	// Keep the newest messages that fit; an oversized newest message is cut rather than dropped.
+	first, size := len(messages), 0
+	for first > 0 && size+len(messages[first-1].Body) <= maxPromptBytes {
+		first--
+		size += len(messages[first].Body)
+	}
+	if first == len(messages) && first > 0 {
+		first--
+		messages[first].Body = messages[first].Body[:maxPromptBytes]
+	}
+	omitted := first
+	messages = messages[first:]
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are %s (%s) in the %s factory team chat.\n", meta.Display, meta.Role, Project)
+	fmt.Fprintf(&b, "Active channel: #%s\n", ch.Name)
+	if ch.Branch != "" {
+		fmt.Fprintf(&b, "Bound branch: %s (worktrees when created: ./worktrees/%s/{%s})\n", ch.Branch, ch.Branch, strings.Join(Slots(), ","))
+	} else {
+		b.WriteString("Bound branch: none (working from the factory root).\n")
+	}
+	b.WriteString(rules)
+	if meta.SeesChanges {
+		if changes := changeSummary(m.factoryRoot, ch.Branch); changes != "" {
+			fmt.Fprintf(&b, "Worktree changes against main right now:\n%s", changes)
+		}
+	}
+	b.WriteString("Recent unread channel messages:\n")
+	if omitted > 0 {
+		fmt.Fprintf(&b, "(%d older unread messages omitted for length)\n", omitted)
+	}
+	for _, msg := range messages {
+		fmt.Fprintf(&b, "[%s] %s: %s\n", msg.CreatedAt, msg.Sender, msg.Body)
+	}
+	return b.String()
+}
+
+func (m *Manager) addDirs(branch string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	addIfDir := func(p string) {
+		abs, err := filepath.Abs(p)
+		if err != nil || seen[abs] {
+			return
+		}
+		if info, err := os.Stat(abs); err == nil && info.IsDir() {
+			seen[abs] = true
+			dirs = append(dirs, abs)
+		}
+	}
+
+	if branch != "" {
+		for _, slot := range Slots() {
+			addIfDir(filepath.Join(m.factoryRoot, "worktrees", branch, slot))
+		}
+	}
+	if len(dirs) == 0 {
+		for _, r := range Repos {
+			addIfDir(RepoDir(m.factoryRoot, r))
+		}
+	}
+	return dirs
+}
+
+func buildCLIArgs(cli string, addDirs []string, sessionID, codexOutFile, model, prompt string) []string {
+	var args []string
+	var modelArgs []string
+	if model != "" {
+		modelArgs = []string{"--model", model}
+	}
+	switch cli {
+	case "agy":
+		args = append(args, "--mode", "accept-edits", "--output-format", "stream-json", "--dangerously-skip-permissions")
+		args = append(args, modelArgs...)
+		if sessionID != "" {
+			args = append(args, "--resume", sessionID)
+		}
+		for _, d := range addDirs {
+			args = append(args, "--add-dir", d)
+		}
+		// agy's -p/--print expects the prompt as its flag value rather than a positional argument.
+		args = append(args, "-p", prompt)
+	case "claude":
+		args = append(args, "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions")
+		args = append(args, modelArgs...)
+		if sessionID != "" {
+			args = append(args, "--resume", sessionID)
+		}
+		for _, d := range addDirs {
+			args = append(args, "--add-dir", d)
+		}
+		args = append(args, "--", prompt)
+	case "codex":
+		if sessionID != "" {
+			args = append(args, "exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check")
+			args = append(args, modelArgs...)
+			args = append(args, "-o", codexOutFile, "--", sessionID, prompt)
+		} else {
+			args = append(args, "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check")
+			args = append(args, modelArgs...)
+			for _, d := range addDirs {
+				args = append(args, "--add-dir", d)
+			}
+			args = append(args, "-o", codexOutFile, "--", prompt)
+		}
+	}
+	return args
+}
+
+type tokenUsage struct{ input, cached, output int64 }
+
+func (m *Manager) invokeCLI(ctx context.Context, id AgentID, chName, branch, sessionID, prompt string) (string, string, tokenUsage, error) {
+	meta := Registry[id]
+	bin := meta.Binary()
+	addDirs := m.addDirs(branch)
+
+	var codexOutFile string
+	if meta.CLI == "codex" {
+		f, err := os.CreateTemp("", "codex-last-*.txt")
+		if err != nil {
+			return "", sessionID, tokenUsage{}, err
+		}
+		codexOutFile = f.Name()
+		_ = f.Close()
+		defer os.Remove(codexOutFile)
+	}
+
+	args := buildCLIArgs(meta.CLI, addDirs, sessionID, codexOutFile, m.Model(id), prompt)
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = m.factoryRoot
+	if meta.CLI == "codex" {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return "", sessionID, tokenUsage{}, err
+		}
+		codexHome, err := factoryCodexHome(m.factoryRoot)
+		if err != nil {
+			return "", sessionID, tokenUsage{}, fmt.Errorf("codex home: %w", err)
+		}
+		if err := prepareCodexHome(filepath.Join(userHome, ".codex"), codexHome); err != nil {
+			return "", sessionID, tokenUsage{}, fmt.Errorf("prepare codex home: %w", err)
+		}
+		cmd.Env = append(os.Environ(), "CODEX_HOME="+codexHome)
+	}
+	// shortcut: the name is taken on trust, an agent can set another's; issue a per-run token once roles run in separate containers.
+	cmd.Env = append(cmd.Environ(), "FACTORY_AGENT="+string(id), "FACTORY_ROOT="+m.factoryRoot)
+	// Setsid, not Setpgid: with a controlling terminal, an agent that opens /dev/tty from a background group is frozen by SIGTTIN/SIGTTOU.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
+
+	stdout, stdoutW := io.Pipe()
+	stderr, stderrW := io.Pipe()
+	cmd.Stdout, cmd.Stderr = stdoutW, stderrW
+
+	if err := cmd.Start(); err != nil {
+		return "", sessionID, tokenUsage{}, fmt.Errorf("start %s: %w", bin, err)
+	}
+
+	var parsed parseAccumulator
+	parsed.sessionID = sessionID
+	var stderrLines []string
+	var scanWG sync.WaitGroup
+
+	scanWG.Add(2)
+	go func() {
+		defer scanWG.Done()
+		scanStream(stdout, func(line string) {
+			action, note := parsed.consume(meta.CLI, line)
+			m.recordActivity(id, chName, action, note)
+		})
+	}()
+	go func() {
+		defer scanWG.Done()
+		scanStream(stderr, func(line string) {
+			if len(stderrLines) < 25 {
+				stderrLines = append(stderrLines, line)
+			}
+			m.recordActivity(id, chName, "", "stderr: "+line)
+		})
+	}()
+
+	// Wait before draining: WaitDelay then bounds a pipe kept open by a background child the agent left behind.
+	waitErr := cmd.Wait()
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = nil
+	}
+	stdoutW.Close()
+	stderrW.Close()
+	scanWG.Wait()
+
+	reply := parsed.finalText()
+	if codexOutFile != "" {
+		if b, err := os.ReadFile(codexOutFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			reply = strings.TrimSpace(string(b))
+		}
+	}
+
+	if waitErr != nil {
+		errMsg := waitErr.Error()
+		if len(stderrLines) > 0 {
+			errMsg = fmt.Sprintf("%v: %s", waitErr, strings.Join(stderrLines, " | "))
+		}
+		return reply, parsed.sessionID, parsed.tokens, fmt.Errorf("%s", errMsg)
+	}
+	return reply, parsed.sessionID, parsed.tokens, nil
+}
+
+func (m *Manager) recordActivity(id AgentID, chName, action, note string) {
+	if action == "" && note == "" {
+		return
+	}
+	w := m.workers[id]
+	w.mu.Lock()
+	if action != "" {
+		w.action = truncateLine(action, 60)
+	}
+	if note != "" {
+		w.appendActivityLocked(chName, note)
+	}
+	w.mu.Unlock()
+	m.emit(Event{Kind: EventSnapshot, Agent: id})
+}
+
+func scanStream(r io.Reader, onLine func(string)) {
+	br := bufio.NewReader(r)
+	for {
+		line, err := br.ReadString('\n')
+		if line = strings.TrimSpace(line); line != "" {
+			onLine(line)
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+type parseAccumulator struct {
+	mu        sync.Mutex
+	sessionID string
+	result    string
+	messages  []string
+	rawLines  []string
+	tokens    tokenUsage
+}
+
+func (p *parseAccumulator) consume(cli, line string) (action, note string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(line), &obj); err != nil {
+		p.rawLines = append(p.rawLines, line)
+		return "", line
+	}
+
+	for _, key := range []string{"session_id", "conversation_id", "thread_id"} {
+		if sid, ok := obj[key].(string); ok && sid != "" {
+			p.sessionID = sid
+		}
+	}
+
+	usage, _ := obj["usage"].(map[string]any)
+	if result, ok := obj["result"].(map[string]any); ok && usage == nil {
+		usage, _ = result["usage"].(map[string]any)
+	}
+	count := func(key string) int64 {
+		n, _ := usage[key].(float64)
+		return int64(n)
+	}
+	// Claude reports cache reads and writes apart from input_tokens, so they are added to make its input comparable to Codex's.
+	p.tokens.cached += count("cached_input_tokens") + count("cache_read_input_tokens") + count("cache_read_tokens")
+	p.tokens.input += count("input_tokens") + count("cache_creation_input_tokens") + count("cache_read_input_tokens")
+	p.tokens.output += count("output_tokens")
+
+	switch cli {
+	case "codex":
+		return p.consumeCodexLocked(obj)
+	case "agy":
+		return p.consumeAgyLocked(obj)
+	default:
+		return p.consumeStreamJSONLocked(obj)
+	}
+}
+
+func (p *parseAccumulator) consumeStreamJSONLocked(obj map[string]any) (action, note string) {
+	typ, _ := obj["type"].(string)
+	switch typ {
+	case "system":
+		if sub, _ := obj["subtype"].(string); sub != "" {
+			return "session " + sub, "session " + sub
+		}
+	case "assistant":
+		if msg, ok := obj["message"].(map[string]any); ok {
+			if blocks, ok := msg["content"].([]any); ok {
+				for _, raw := range blocks {
+					blk, ok := raw.(map[string]any)
+					if !ok {
+						continue
+					}
+					switch blk["type"] {
+					case "text":
+						if txt, ok := blk["text"].(string); ok && txt != "" {
+							p.messages = append(p.messages, txt)
+							action = "composing reply"
+							note = "reply chunk (" + fmt.Sprintf("%d chars", len(txt)) + ")"
+						}
+					case "tool_use":
+						name, _ := blk["name"].(string)
+						action = "tool: " + name
+						note = "tool_use: " + name
+					case "thinking":
+						action = "thinking"
+					}
+				}
+			}
+		}
+	case "tool_call", "tool_use":
+		name, _ := obj["name"].(string)
+		if name == "" {
+			name, _ = obj["tool"].(string)
+		}
+		if name != "" {
+			return "tool: " + name, "tool: " + name
+		}
+	case "result":
+		if res, ok := obj["result"].(string); ok && res != "" {
+			p.result = res
+			return "finished", "result received"
+		}
+	}
+
+	if txt, ok := obj["text"].(string); ok && txt != "" {
+		p.messages = append(p.messages, txt)
+		return "responding", ""
+	}
+	if res, ok := obj["result"].(string); ok && res != "" {
+		p.result = res
+		return "finished", "result received"
+	}
+	return action, note
+}
+
+// agy's stream-json is {"event":"step_update"|"result",...}, not Claude's {"type":...} shape.
+func (p *parseAccumulator) consumeAgyLocked(obj map[string]any) (action, note string) {
+	if res, ok := obj["result"].(map[string]any); ok {
+		p.result, _ = res["response"].(string)
+		status, _ := res["status"].(string)
+		return "finished", "result " + status
+	}
+	if step, ok := obj["step_update"].(map[string]any); ok {
+		if txt, _ := step["text_delta"].(string); txt != "" {
+			// Deltas are fragments of one text; kept as the fallback reply if the turn dies before its result event.
+			p.messages = []string{strings.Join(p.messages, "") + txt}
+			return "composing reply", ""
+		}
+		typ, _ := step["step_type"].(string)
+		if name, _ := step["tool_name"].(string); name != "" {
+			typ = "tool: " + name
+		}
+		state, _ := step["state"].(string)
+		return typ, typ + " " + state
+	}
+	return "", ""
+}
+
+func (p *parseAccumulator) consumeCodexLocked(obj map[string]any) (action, note string) {
+	typ, _ := obj["type"].(string)
+	item, _ := obj["item"].(map[string]any)
+	itemType, _ := item["type"].(string)
+
+	switch typ {
+	case "thread.started":
+		return "thread started", "codex thread started"
+	case "turn.started":
+		return "running turn", "turn started"
+	case "item.started":
+		switch itemType {
+		case "command_execution":
+			cmdStr, _ := item["command"].(string)
+			return "cmd: " + truncateLine(cmdStr, 40), "running: " + cmdStr
+		case "reasoning":
+			return "reasoning", "reasoning..."
+		}
+	case "item.completed":
+		switch itemType {
+		case "command_execution":
+			cmdStr, _ := item["command"].(string)
+			return "cmd done", fmt.Sprintf("done (%v): %s", item["exit_code"], cmdStr)
+		case "agent_message":
+			if txt, ok := item["text"].(string); ok && txt != "" {
+				p.messages = append(p.messages, txt)
+				return "composing reply", "message received"
+			}
+		case "reasoning":
+			if txt, ok := item["text"].(string); ok && txt != "" {
+				return "reasoning", truncateLine(txt, 100)
+			}
+		}
+	}
+	return "", ""
+}
+
+func (p *parseAccumulator) finalText() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if strings.TrimSpace(p.result) != "" {
+		return strings.TrimSpace(p.result)
+	}
+	if len(p.messages) > 0 {
+		return strings.TrimSpace(strings.Join(p.messages, "\n\n"))
+	}
+	return strings.TrimSpace(strings.Join(p.rawLines, "\n"))
+}
+
+func truncateLine(s string, maxLen int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return string(r[:maxLen])
+	}
+	return string(r[:maxLen-3]) + "..."
+}

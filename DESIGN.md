@@ -1,0 +1,79 @@
+# Design
+
+The web console in `internal/web/static/`. Vanilla HTML, CSS and JavaScript, embedded with
+`go:embed`, no build step. The content security policy allows only same-origin files, so fonts
+are self-hosted and there is no animation library.
+
+## Brief
+
+- **Subject:** the operator console of a multi-agent software factory.
+- **Audience:** the one person (the sponsor) who runs the agents and merges their work.
+- **Job:** make it obvious who is working, what is waiting, and what to do next, so the
+  sponsor opens it by choice.
+- **Constraints:** any project name, any roster of agents, light, dark and high contrast,
+  phone to desktop.
+
+## Concept
+
+Three were considered:
+
+| Concept | Territory | Originality | Fit | Feasible | Portable (lower is better) |
+|---|---|---|---|---|---|
+| **The line**: agents are stations on a production line | the subject's own metaphor | 4 | 5 | 5 | 2 |
+| Control room: dense gauges on black | place | 2 | 3 | 5 | 5 |
+| Ledger: a printed log of hand-offs | typographic system | 3 | 3 | 4 | 4 |
+
+Picked the line: it is the only one that says "factory", and the roster order already is the
+order of work.
+
+```
+Idea:        Work moves left to right along a line of numbered stations, one per agent.
+Metaphor:    A factory floor: stations, a belt, a carrier, intake at station 00.
+Signature:   The line strip. A belt runs under a station only while its agent works, and a
+             carrier travels to each station that starts.
+Emotion:     Calm and square when idle; unmistakably busy when something runs.
+Motion verb: Advance, then stop square. Fills and names travel in from the left and settle.
+Screenshot:  A chat hand-off with the belt running under the next station.
+```
+
+**Stillness is a decision.** Nothing moves while every agent is idle, so motion on this page
+always means work is happening.
+
+## System
+
+- **Palette (light / dark):** ground `#f1f0ec` / `#0e0f11`, panel `#faf9f6` / `#16181b`,
+  ink `#14161a` / `#ecedee`, muted `#555b63` / `#9aa1a9`, rule `#d3d2cb` / `#2a2d31`,
+  accent safety orange `#f0500f` / `#ff6224`. Orange means live work or the primary action,
+  nothing else.
+- **Stations:** six hues by roster position, defined in OKLCH with one lightness per theme.
+  A station's number and name always travel with its color.
+- **Type:** Archivo (variable width and weight) for interface and display, wide and heavy for
+  names and titles. Martian Mono for numbers, labels and code. Both are SIL Open Font License.
+- **Shape:** 2px radius everywhere. 1px rules; an ink rule closes each screen header.
+- **Motion:** one ease `cubic-bezier(.2, .8, .2, 1)`, 140ms for color, 320ms for travel. All
+  of it is off under reduced motion.
+- **Interaction, one treatment per role:** buttons and chips fill from the left; navigation
+  and channel rows fill and the label steps right; issue cards step right and their type bar
+  widens; inputs get an orange underline on focus.
+
+## Layout
+
+```
+desktop                                   phone
++------+--------------------------------+ +----------------------+
+| rail | 00 YOU | 01 .. | 02 .. | 03 .. | | 00 | 01 | 02 > (line)|
+|      +--------------------------------+ +----------------------+
+| 1-5  | screen header ________________ | | screen               |
+|      | screen                         | |                      |
+| live |                                | +----------------------+
++------+--------------------------------+ | Chat Board Agents .. |
+                                          +----------------------+
+```
+
+- **Chat:** channel list, feed with numbered station marks, composer with mention chips.
+- **Board:** ruled columns in backlog order; drag a card to change its status.
+- **Agents:** one tab per agent: usage bars, state, live log.
+- **Runs:** totals in the header over a sticky-header table. Headings sort; the row under them filters.
+- **Changes:** file tree beside a side-by-side diff.
+
+Empty screens say what to do next and offer the control to do it.

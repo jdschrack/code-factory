@@ -1,0 +1,6 @@
+/bin/
+.factory/
+worktrees/
+
+factory.json
+

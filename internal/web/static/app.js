@@ -501,6 +501,7 @@ function renderAgents() {
   }
 }
 
+// Element ids never equal a screen address (#runs, #board): the browser would scroll that element into view.
 // ---- Runs: every column sorts from its heading and filters from the row under it ----
 
 const RUN_COLS = [
@@ -581,7 +582,7 @@ function renderRuns() {
   const sum = field => rows.reduce((n, r) => n + r[field], 0).toLocaleString();
   $('run-totals').replaceChildren(...[['Shown', filtered ? `${rows.length} of ${S.runs.length}` : String(rows.length)], ['Tokens in', sum('input_tokens')], ['Cached', sum('cached_tokens')], ['Tokens out', sum('output_tokens')]]
     .map(([label, v]) => h('div', null, h('dt', null, label), h('dd', { class: 'num' }, v))));
-  $('runs').replaceChildren(...rows.map(r => {
+  $('run-rows').replaceChildren(...rows.map(r => {
     const note = runNote(r) || 'No summary';
     return h('tr', null,
       cell('Run', String(r.id), 'num'),
@@ -593,7 +594,7 @@ function renderRuns() {
       h('td', { class: 'wrap', 'data-label': 'Summary', title: note }, note));
   }));
   if (!rows.length) {
-    $('runs').append(h('tr', null, h('td', { colspan: String(RUN_COLS.length), class: 'muted' },
+    $('run-rows').append(h('tr', null, h('td', { colspan: String(RUN_COLS.length), class: 'muted' },
       S.runs.length ? 'No runs match these filters.' : 'No runs recorded yet.')));
   }
 }
@@ -683,7 +684,7 @@ function renderBoard() {
     h('small', null, issue.key),
     h('span', { class: 'spec-pri', 'data-pri': issue.priority }, issue.priority)));
   const blank = !error && !all.length;
-  $('board').replaceChildren(
+  $('board-columns').replaceChildren(
     ...(blank ? [h('div', { class: 'empty' },
       h('p', { class: 'empty-title' }, 'The backlog is empty.'),
       h('p', { class: 'muted' }, 'Write the first issue and hand it to the team.'),
@@ -1023,6 +1024,7 @@ async function boot() {
     const b = await api('GET', '/api/bootstrap');
     S.project = b.project;
     $('wordmark').textContent = S.project;
+    $('wordmark').parentElement.style.setProperty('--chars', S.project.length);
     document.title = `${S.project} factory`;
     setChannels(b.channels || [], true);
     setAgents(b);

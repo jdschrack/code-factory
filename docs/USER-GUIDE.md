@@ -262,7 +262,7 @@ The console listens on loopback only. Two ways to reach it from elsewhere:
 
 ## 9. The web console
 
-The left rail switches screens and shows live counts. `Alt+1` to `Alt+6` do the same.
+The left rail switches screens and shows live counts. `Alt+1` to `Alt+8` do the same.
 
 ### The line
 
@@ -352,6 +352,41 @@ with causal provenance links back to the source chat channel and message.
   (`work_state` + top scoped memory pointers) instead of paying cold-cache input tokens on an
   oversized transcript. Warm sessions receive cross-channel memory deltas appended at the tail so
   cached prefixes stay intact.
+
+### Design
+
+Built-in Lit Design Studio backed by JSON files under `design/studio/` (`*.design.json`, shared
+`blocks.json`, and ephemeral `.session.json` selection state).
+
+- **Canvas & tools:** infinite pan/zoom canvas with responsive frames (`390` to `1440`), independent
+  Light / Dark / High Contrast frame themes, Freeform X/Y drawing or Auto-Layout stacks/rows/grids,
+  inline text editing, and 4-corner resize handles.
+- **Libraries:** reusable document Lit components (`<ui-*>`) with one-click instance sync, plus
+  shared workspace blocks editable visually in a dedicated workbench.
+- **Prototype & export:** wire click transitions between frames, test them in interactive Prototype
+  Preview, run accessibility/touch-target/token audits, and copy generated Lit 3 (`LitElement`) or
+  HTML + CSS.
+- **Agent collaboration:** drop canvas comment pins and optionally post them to a chat channel to
+  wake `@agent` with exact document/frame/node IDs. Connect agents via the `factory design-mcp`
+  stdio MCP server; edits made by agents live-reload in the browser over SSE.
+
+### Config
+
+Visual editor for the entire factory configuration — no manual JSON editing required. Saving writes
+`factory.json`, `AGENTS.md`, and per-agent role guides (`agents/<id>.md`) atomically and reloads
+the coordinator live.
+
+- **Agents & Instructions:** add, reorder, duplicate, or remove agents, set their role, CLI,
+  models, hand-off rules, issue/memory permissions, and edit each agent's Markdown role guide inline.
+- **CLIs & Binaries:** automatically scans `PATH` and common user bin directories for installed
+  coding agent binaries (`claude`, `codex`, `agy`, plus tools like `gemini`, `opencode`, `aider`,
+  `goose`, `cline`, `amp`, `kiro`, `copilot`, `cursor-agent`), displays versions and paths, lets you
+  test any binary path live, override built-in paths, or register brand-new custom CLIs (`generic`
+  argument template or stdin mode).
+- **Shared Rules:** edit `<factoryRoot>/AGENTS.md` directly in the console.
+- **Project & Repos:** configure project name, sponsor, issue prefix, workflow columns,
+  repositories (with live git-path checks), memory/cache tuning, and inspect the generated
+  `factory.json`.
 
 ## 10. Issues
 
@@ -452,6 +487,7 @@ non-zero if any gate fails.
 | `factory post [--channel general] [--as HUMAN] <message>` | Add a message to a channel. Agents see it at their next wake. |
 | `factory read [--channel general] [--limit 50 \| --id <n>]` | Print a channel's messages. |
 | `factory channels` | List channels. |
+| `factory design-mcp` | Run the stdio JSON-RPC MCP server for the built-in Lit Design Studio. |
 | `factory help` | Show usage. |
 
 ## 14. Environment variables

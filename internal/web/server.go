@@ -32,6 +32,7 @@ import (
 
 	"github.com/jdschrack/code-factory/internal/agents"
 	"github.com/jdschrack/code-factory/internal/commands"
+	"github.com/jdschrack/code-factory/internal/design"
 	"github.com/jdschrack/code-factory/internal/store"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
@@ -66,16 +67,17 @@ type Options struct {
 
 // Server is the HTTP + SSE front end over the coordinator's store and manager.
 type Server struct {
-	st    *store.Store
-	mgr   *agents.Manager
-	root  string
-	token string
-	keyed bool // the page itself needs ?key=<token>: off loopback, anyone on the network can ask for it
-	index []byte
-	hosts map[string]bool // Host / Origin values that mean "this server"
-	url   string
-	log   *slog.Logger
-	logf  *os.File
+	st     *store.Store
+	mgr    *agents.Manager
+	studio *design.Store
+	root   string
+	token  string
+	keyed  bool // the page itself needs ?key=<token>: off loopback, anyone on the network can ask for it
+	index  []byte
+	hosts  map[string]bool // Host / Origin values that mean "this server"
+	url    string
+	log    *slog.Logger
+	logf   *os.File
 
 	ln       net.Listener
 	srv      *http.Server
@@ -141,7 +143,7 @@ func NewServer(st *store.Store, mgr *agents.Manager, factoryRoot string, opts Op
 	logger, logf := openWebLog(factoryRoot)
 	s := &Server{
 		log: logger, logf: logf,
-		st: st, mgr: mgr, root: factoryRoot, keyed: !bound.IP.IsLoopback(),
+		st: st, mgr: mgr, studio: design.NewStore(factoryRoot), root: factoryRoot, keyed: !bound.IP.IsLoopback(),
 		token: hex.EncodeToString(tok),
 		hosts: map[string]bool{"127.0.0.1:" + port: true, "localhost:" + port: true, "[::1]:" + port: true},
 		url:   "http://" + net.JoinHostPort(bound.IP.String(), port) + "/",
@@ -280,6 +282,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/memory/{id}", s.handleGetMemory)
 	mux.HandleFunc("POST /api/memory/{id}/lifecycle", s.handleMemoryLifecycle)
 	mux.HandleFunc("POST /api/memory/{id}/supersede", s.handleMemorySupersede)
+	s.registerStudioRoutes(mux)
+	s.registerConfigRoutes(mux)
 	mux.HandleFunc("GET /api/agents", s.handleAgents)
 	mux.HandleFunc("POST /api/agents/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/agents/{id}/model", s.handleModel)
@@ -318,11 +322,17 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				writeErr(w, http.StatusForbidden, "cross-origin request refused")
 				return
 			}
-			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct != "application/json" {
-				writeErr(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-				return
+			if r.Method != http.MethodDelete {
+				if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct != "application/json" {
+					writeErr(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+					return
+				}
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			limit := int64(maxBody)
+			if strings.HasPrefix(r.URL.Path, "/api/studio/") || strings.HasPrefix(r.URL.Path, "/api/config") {
+				limit = maxStudioBody
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -789,6 +799,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
+	designPoll := time.NewTicker(300 * time.Millisecond)
+	defer designPoll.Stop()
+	lastDesignFP := s.studio.Fingerprint()
 	keepalive := time.NewTicker(15 * time.Second)
 	defer keepalive.Stop()
 
@@ -799,10 +812,18 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-s.done:
 			return
 		case ev := <-events:
+			if ev.Kind == agents.EventDesignChanged {
+				lastDesignFP = s.studio.Fingerprint()
+			}
 			send(ev)
 		case <-keepalive.C:
 			fmt.Fprint(w, ": keepalive\n\n")
 			fl.Flush()
+		case <-designPoll.C:
+			if fp := s.studio.Fingerprint(); fp != lastDesignFP {
+				lastDesignFP = fp
+				send(agents.Event{Kind: agents.EventDesignChanged})
+			}
 		case <-poll.C:
 			// `factory post` and agents write SQLite directly, so diff the channel list to see them.
 			chs, err := s.st.ListChannels()

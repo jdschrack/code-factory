@@ -10,6 +10,8 @@
 <link rel="stylesheet" href="/chroma.css">
 <link rel="stylesheet" href="/static/styles.css">
 <script src="/static/app.js"></script>
+<script src="/static/config.js"></script>
+<script type="module" src="/static/studio.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -23,6 +25,8 @@
     <a id="tabbtn-runs" href="#runs"><kbd>4</kbd><span>Runs</span><b id="count-runs" class="count"></b></a>
     <a id="tabbtn-changes" href="#changes"><kbd>5</kbd><span>Changes</span><b id="count-changes" class="count"></b></a>
     <a id="tabbtn-memory" href="#memory"><kbd>6</kbd><span>Memory</span><b id="count-memory" class="count"></b></a>
+    <a id="tabbtn-design" href="#design"><kbd>7</kbd><span>Design</span><b id="count-design" class="count"></b></a>
+    <a id="tabbtn-config" href="#config"><kbd>8</kbd><span>Config</span><b id="count-config" class="count"></b></a>
   </nav>
   <div class="rail-foot">
     <span id="conn" class="conn" role="status">Connecting</span>
@@ -157,6 +161,28 @@
         </table>
       </div>
     </section>
+
+    <section id="tab-design" class="design-screen" aria-labelledby="tabbtn-design" hidden>
+      <factory-design-studio id="design-studio"></factory-design-studio>
+    </section>
+
+    <section id="tab-config" class="config-screen" aria-labelledby="tabbtn-config" hidden>
+      <div class="screen-head">
+        <h2 class="title">Config</h2>
+        <span id="cfg-status" class="tag" role="status">Loading…</span>
+        <div id="cfg-tabs" class="seg" role="tablist" aria-label="Configuration sections">
+          <button id="cfg-tab-agents" type="button" role="tab" aria-selected="true">Agents &amp; Instructions</button>
+          <button id="cfg-tab-clis" type="button" role="tab" aria-selected="false" tabindex="-1">CLIs &amp; Binaries</button>
+          <button id="cfg-tab-shared" type="button" role="tab" aria-selected="false" tabindex="-1">Shared Rules</button>
+          <button id="cfg-tab-project" type="button" role="tab" aria-selected="false" tabindex="-1">Project &amp; Repos</button>
+        </div>
+        <span class="spacer"></span>
+        <button id="cfg-rescan" type="button" class="btn btn--quiet btn--sm">Rescan binaries</button>
+        <button id="cfg-discard" type="button" class="btn btn--quiet btn--sm" disabled>Discard</button>
+        <button id="cfg-save" type="button" class="btn btn--sm" disabled>Save &amp; apply</button>
+      </div>
+      <div id="cfg-body" class="cfg-body"></div>
+    </section>
   </main>
 </div>
 
@@ -187,7 +213,7 @@
     <h3>Keys</h3>
     <ul>
       <li><code>Enter</code> send, <code>Shift+Enter</code> new line</li>
-      <li><code>Alt+1</code> Chat, <code>Alt+2</code> Board, <code>Alt+3</code> Agents, <code>Alt+4</code> Runs, <code>Alt+5</code> Changes, <code>Alt+6</code> Memory</li>
+      <li><code>Alt+1</code> Chat, <code>Alt+2</code> Board, <code>Alt+3</code> Agents, <code>Alt+4</code> Runs, <code>Alt+5</code> Changes, <code>Alt+6</code> Memory, <code>Alt+7</code> Design, <code>Alt+8</code> Config</li>
       <li><code>Left</code> and <code>Right</code> move between agent tabs</li>
       <li><code>J</code> and <code>K</code> open the next and previous changed file</li>
     </ul>

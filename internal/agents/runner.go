@@ -62,11 +62,15 @@ const (
 	EventChannelsChanged
 	// EventMemoryChanged fires when canonical memory objects or work state change.
 	EventMemoryChanged
+	// EventDesignChanged fires whenever a studio design document, block library, or comment changes.
+	EventDesignChanged
+	// EventConfigChanged fires whenever factory.json or agent instructions are updated live.
+	EventConfigChanged
 )
 
 // String is the SSE event name for the kind.
 func (k EventKind) String() string {
-	return [...]string{"snapshot", "message", "channels", "memory"}[k]
+	return [...]string{"snapshot", "message", "channels", "memory", "design", "config"}[k]
 }
 
 // Event notifies the UI of worker progress or newly persisted messages.
@@ -314,11 +318,91 @@ func (m *Manager) queued(match func(lane) bool, drop bool) int {
 	return n
 }
 
+// worker returns the worker state for id, lazily creating it if needed (e.g. after live config reload).
+func (m *Manager) worker(id AgentID) *agentWorkerState {
+	m.laneMu.Lock()
+	defer m.laneMu.Unlock()
+	w, ok := m.workers[id]
+	if !ok {
+		w = &agentWorkerState{runs: map[int64]*activeRun{}}
+		m.workers[id] = w
+	}
+	return w
+}
+
+// ErrAgentBusy is returned when a config reload attempts to remove an agent that is currently running.
+var ErrAgentBusy = errors.New("agent is currently running")
+
+// ReloadConfig validates and applies a new factory configuration live without restarting the coordinator.
+func (m *Manager) ReloadConfig(cfg Config) error {
+	if err := ValidateConfig(cfg); err != nil {
+		return err
+	}
+	nextIDs := make(map[AgentID]bool, len(cfg.Agents))
+	for _, a := range cfg.Agents {
+		nextIDs[AgentID(a.ID)] = true
+	}
+
+	m.laneMu.Lock()
+	for id, w := range m.workers {
+		if nextIDs[id] {
+			continue
+		}
+		w.mu.Lock()
+		busy := len(w.runs) > 0
+		w.mu.Unlock()
+		if busy {
+			m.laneMu.Unlock()
+			return fmt.Errorf("%w: cannot remove agent %q while it is running; cancel it first", ErrAgentBusy, id)
+		}
+	}
+	m.laneMu.Unlock()
+
+	if err := Use(cfg); err != nil {
+		return err
+	}
+
+	m.laneMu.Lock()
+	for _, id := range AllAgents {
+		if _, ok := m.workers[id]; !ok {
+			m.workers[id] = &agentWorkerState{runs: map[int64]*activeRun{}}
+		}
+	}
+	m.laneMu.Unlock()
+
+	m.cfgMu.Lock()
+	nextModels := make(map[AgentID]string, len(Models))
+	for id, choices := range Models {
+		if len(choices) == 0 {
+			continue
+		}
+		if cur, ok := m.models[id]; ok && slices.Contains(choices, cur) {
+			nextModels[id] = cur
+			continue
+		}
+		nextModels[id] = choices[0]
+		if v, _ := m.store.Setting("model." + string(id)); slices.Contains(choices, v) {
+			nextModels[id] = v
+		}
+	}
+	m.models = nextModels
+	m.cfgMu.Unlock()
+
+	// Clear cached rules stamps so active sessions re-bootstrap with any updated guide/hand-off rules.
+	m.rulesMu.Lock()
+	m.rulesSent = map[string]string{}
+	m.rulesMu.Unlock()
+
+	m.Notify(Event{Kind: EventConfigChanged})
+	m.Notify(Event{Kind: EventSnapshot})
+	return nil
+}
+
 // Snapshot returns a copy of the current runtime snapshot for an agent, across every channel it is working in.
 func (m *Manager) Snapshot(id AgentID) Snapshot {
 	model := m.Model(id)
 	queueLen := m.queued(func(l lane) bool { return l.agent == id }, false)
-	w := m.workers[id]
+	w := m.worker(id)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	snap := Snapshot{
@@ -355,7 +439,7 @@ func (m *Manager) AnyRunning() bool {
 
 func (m *Manager) running(channelID int64) bool {
 	for _, id := range AllAgents {
-		w := m.workers[id]
+		w := m.worker(id)
 		w.mu.Lock()
 		_, in := w.runs[channelID]
 		busy := in || (channelID == 0 && len(w.runs) > 0)
@@ -394,7 +478,7 @@ func (m *Manager) enqueue(agent AgentID, task wakeTask) {
 	select {
 	case m.queue(lane{agent, task.ChannelID}) <- task:
 	default:
-		w := m.workers[agent]
+		w := m.worker(agent)
 		w.mu.Lock()
 		w.appendActivityLocked("", "queue full; dropped wake")
 		w.mu.Unlock()
@@ -410,7 +494,7 @@ func (m *Manager) Cancel(agent AgentID, channelID int64) bool {
 	stopped := m.queued(func(l lane) bool {
 		return l.agent == agent && (channelID == 0 || l.channel == channelID)
 	}, true) > 0
-	w := m.workers[agent]
+	w := m.worker(agent)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for id, r := range w.runs {
@@ -474,7 +558,7 @@ func (m *Manager) runWorker(l lane, q chan wakeTask) {
 func (m *Manager) settle(l lane) bool {
 	ctx, cancel := context.WithTimeout(m.rootCtx, relaySettle)
 	defer cancel()
-	w := m.workers[l.agent]
+	w := m.worker(l.agent)
 	w.mu.Lock()
 	w.runs[l.channel] = &activeRun{action: "waiting for hand-offs to settle", startedAt: time.Now(), cancel: cancel}
 	w.mu.Unlock()
@@ -500,7 +584,7 @@ func issueKey(channelName string) string {
 
 func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	meta := Registry[id]
-	w := m.workers[id]
+	w := m.worker(id)
 
 	ch, err := m.channelByID(task.ChannelID)
 	chName := "general"
@@ -727,7 +811,7 @@ func endsWithoutNextStep(reply string) bool {
 }
 
 func (m *Manager) recordWorkerError(id AgentID, channelID int64, chName, sessionID, errText string) {
-	w := m.workers[id]
+	w := m.worker(id)
 	w.mu.Lock()
 	delete(w.runs, channelID)
 	w.failed = true
@@ -1072,15 +1156,49 @@ func buildCLIArgs(cli string, addDirs []string, sessionID, codexOutFile, model, 
 	return args
 }
 
+func buildGenericCLIArgs(spec CLISpec, addDirs []string, sessionID, model, branch, root, prompt string) (args []string, useStdin bool) {
+	useStdin = spec.PromptVia == "stdin"
+	promptUsed := false
+	repl := strings.NewReplacer(
+		"{{prompt}}", prompt,
+		"{{model}}", model,
+		"{{session}}", sessionID,
+		"{{branch}}", branch,
+		"{{root}}", root,
+		"{{dirs}}", strings.Join(addDirs, ","),
+	)
+	for i := 0; i < len(spec.Args); i++ {
+		raw := spec.Args[i]
+		// Drop flag + placeholder pairs when an optional placeholder expands to empty (e.g. "--model", "{{model}}").
+		if (raw == "--model" || raw == "-m") && i+1 < len(spec.Args) && spec.Args[i+1] == "{{model}}" && model == "" {
+			i++
+			continue
+		}
+		if strings.Contains(raw, "{{prompt}}") {
+			promptUsed = true
+		}
+		val := repl.Replace(raw)
+		if val == "" && (strings.Contains(raw, "{{model}}") || strings.Contains(raw, "{{session}}") || strings.Contains(raw, "{{branch}}")) {
+			continue
+		}
+		args = append(args, val)
+	}
+	if !useStdin && !promptUsed {
+		args = append(args, prompt)
+	}
+	return args, useStdin
+}
+
 type tokenUsage struct{ input, cached, output int64 }
 
 func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID int64, chName, branch, sessionID, prompt string) (string, string, tokenUsage, error) {
 	meta := Registry[id]
 	bin := meta.Binary()
+	protocol := meta.EffectiveProtocol()
 	addDirs := m.addDirs(branch)
 
 	var codexOutFile string
-	if meta.CLI == "codex" {
+	if protocol == "codex" {
 		f, err := os.CreateTemp("", "codex-last-*.txt")
 		if err != nil {
 			return "", sessionID, tokenUsage{}, err
@@ -1090,11 +1208,21 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 		defer os.Remove(codexOutFile)
 	}
 
-	args := buildCLIArgs(meta.CLI, addDirs, sessionID, codexOutFile, m.Model(id), prompt)
+	var args []string
+	var useStdin bool
+	if protocol == "generic" {
+		spec, _ := CLISpecFor(meta.CLI)
+		args, useStdin = buildGenericCLIArgs(spec, addDirs, sessionID, m.Model(id), branch, m.factoryRoot, prompt)
+	} else {
+		args = buildCLIArgs(protocol, addDirs, sessionID, codexOutFile, m.Model(id), prompt)
+	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = m.factoryRoot
-	if meta.CLI == "codex" {
+	if useStdin {
+		cmd.Stdin = strings.NewReader(prompt)
+	}
+	if protocol == "codex" {
 		userHome, err := os.UserHomeDir()
 		if err != nil {
 			return "", sessionID, tokenUsage{}, err
@@ -1142,7 +1270,7 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 	go func() {
 		defer scanWG.Done()
 		scanStream(stdout, func(line string) {
-			action, note := parsed.consume(meta.CLI, line)
+			action, note := parsed.consume(protocol, line)
 			m.recordActivity(id, channelID, chName, action, note)
 		})
 	}()
@@ -1186,7 +1314,7 @@ func (m *Manager) recordActivity(id AgentID, channelID int64, chName, action, no
 	if action == "" && note == "" {
 		return
 	}
-	w := m.workers[id]
+	w := m.worker(id)
 	w.mu.Lock()
 	if r := w.runs[channelID]; r != nil && action != "" {
 		r.action = truncateLine(action, 60)

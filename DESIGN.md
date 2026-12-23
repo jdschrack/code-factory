@@ -1,8 +1,9 @@
 # Design
 
 The web console in `internal/web/static/`. Vanilla HTML, CSS and JavaScript, embedded with
-`go:embed`, no build step. The content security policy allows only same-origin files, so fonts
-are self-hosted and there is no animation library.
+`go:embed`, plus the self-contained Lit Design Studio bundle (`studio.js`, built from
+`internal/web/studio/`). The content security policy allows only same-origin files, so fonts
+and studio styles are self-hosted and there are no external CDN assets.
 
 ## Brief
 
@@ -76,5 +77,7 @@ desktop                                   phone
 - **Runs:** totals in the header (including uncached tokens) over a sticky-header table with injected memory links. Headings sort; the row under them filters.
 - **Changes:** file tree beside a side-by-side diff.
 - **Memory:** searchable table of canonical event-derived memories with scope/kind filters, clickable provenance links back to chat, and reinforce/supersede/quarantine controls.
+- **Design:** built-in Lit Design Studio canvas (`design/studio/*.design.json`) with freeform and auto-layout artboards, reusable Lit components and shared blocks, prototype preview, Lit/HTML/CSS export, accessibility/token audit, collaborative canvas pins, and live MCP sync (`factory design-mcp`).
+- **Config:** visual configuration editor for agents, per-agent role instructions (`agents/<id>.md`), shared team rules (`AGENTS.md`), auto-detected and custom coding-agent CLI binaries, repositories, board columns, and live reload without restarting.
 
 Empty screens say what to do next and offer the control to do it.

@@ -4,3 +4,7 @@ worktrees/
 
 factory.json
 
+# Design Studio dependencies & ephemeral browser selection state
+internal/web/studio/node_modules/
+design/studio/.session.json
+

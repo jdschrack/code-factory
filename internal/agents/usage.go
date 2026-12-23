@@ -19,6 +19,7 @@ import (
 func Usage(ctx context.Context, id AgentID) (string, error) {
 	meta := Registry[id]
 	bin := meta.Binary()
+	protocol := meta.EffectiveProtocol()
 	for _, owner := range AllAgents {
 		if owner == id {
 			break
@@ -27,7 +28,7 @@ func Usage(ctx context.Context, id AgentID) (string, error) {
 			return sharedUsage(ctx, owner)
 		}
 	}
-	switch meta.CLI {
+	switch protocol {
 	case "claude":
 		out, err := exec.CommandContext(ctx, bin, "-p", "/usage").Output()
 		if err != nil {
@@ -41,8 +42,10 @@ func Usage(ctx context.Context, id AgentID) (string, error) {
 			return "", err
 		}
 		return parseAgyUsage(out)
-	default:
+	case "codex":
 		return codexUsage()
+	default:
+		return "Usage limits are not reported for custom CLI \"" + meta.CLI + "\".", nil
 	}
 }
 

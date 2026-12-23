@@ -1,10 +1,12 @@
 .PHONY: build test install
 
+TAGS := -tags sqlite_fts5
+
 build:
-	go build -o bin/factory ./cmd/factory
+	go build $(TAGS) -o bin/factory ./cmd/factory
 
 test:
-	gofmt -l . | (! grep .) && go vet ./... && go test -race ./...
+	gofmt -l . | (! grep .) && go vet $(TAGS) ./... && go test $(TAGS) -race ./...
 
 install:
-	go install ./cmd/factory
+	go install $(TAGS) ./cmd/factory

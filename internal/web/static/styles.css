@@ -96,10 +96,10 @@ a { color: inherit; }
 .field label { font-weight: 600; }
 .tag { display: inline-flex; align-items: center; min-height: 1.25rem; padding: 0 var(--s2); border: 1px solid var(--rule-strong); border-radius: var(--radius); }
 .tag:empty { display: none; }
-.tag[data-status="done"] { border-color: var(--ok); background: var(--ok-tint); color: var(--ok); }
+.tag[data-status="done"], .tag[data-status="active"] { border-color: var(--ok); background: var(--ok-tint); color: var(--ok); }
 .tag[data-status="running"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.tag[data-status="failed"], .tag[data-status="killed"] { border-color: var(--bad); background: var(--bad-tint); color: var(--bad); }
-.tag[data-status="interrupted"] { border-color: var(--warn); background: var(--warn-tint); color: var(--warn); }
+.tag[data-status="failed"], .tag[data-status="killed"], .tag[data-status="quarantined"] { border-color: var(--bad); background: var(--bad-tint); color: var(--bad); }
+.tag[data-status="interrupted"], .tag[data-status="superseded"], .tag[data-status="archived"] { border-color: var(--warn); background: var(--warn-tint); color: var(--warn); }
 .count { display: inline-grid; place-items: center; min-width: 1.25rem; height: 1.25rem; padding: 0 var(--s1); background: var(--ink); color: var(--ground); font-weight: 600; border-radius: var(--radius); }
 .count:empty { display: none; }
 .card { padding: var(--s4); border: 1px solid var(--rule); border-radius: var(--radius); background: var(--panel); }
@@ -334,6 +334,19 @@ td.who { color: var(--hue, inherit); }
 .diff .diff-table:not(:has(td.del)) { width: 200%; }
 :root:not([data-theme="dark"]) .chroma :is(.c, .c1, .cm, .gh) { color: var(--muted); }
 .diff-table .hunk td { padding-block: var(--s1); background: var(--sunken); color: var(--muted); }
+
+/* ---- Memory ---- */
+.mem-filters { gap: var(--s2); }
+.mem-search { width: 14rem; min-height: 2rem; font-size: 0.8125rem; }
+.mem-filters .select { min-height: 2rem; font-size: 0.8125rem; }
+.mem-check { cursor: pointer; gap: var(--s1); }
+.mem-row { cursor: pointer; }
+.mem-id-link {
+  display: inline-flex; align-items: center; margin-right: var(--s1); padding: 0 var(--s1);
+  border: 1px solid var(--rule-strong); border-radius: var(--radius); background: transparent; color: var(--ink);
+  font: 600 0.6875rem/1.125rem var(--mono); cursor: pointer;
+}
+.mem-id-link:hover, .mem-id-link:focus-visible { background: var(--ink); color: var(--ground); border-color: var(--ink); }
 
 /* ---- Dialog and toast ---- */
 .dialog { width: min(60rem, 92vw); max-height: 88vh; padding: var(--s5); border: 1px solid var(--ink); border-top: 4px solid var(--accent); border-radius: var(--radius); background: var(--panel); color: var(--ink); }

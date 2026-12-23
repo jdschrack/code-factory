@@ -355,7 +355,7 @@ func TestReviewerRunsTheCodexCLI(t *testing.T) {
 func fullPrompt(id AgentID, ch store.Channel, msgs []store.Message) string {
 	m := &Manager{}
 	rules, _ := m.sessionRules(Registry[id], ch)
-	return m.buildPrompt(Registry[id], ch, rules, 0, msgs)
+	return m.buildPrompt(Registry[id], ch, rules, nil, nil, 0, msgs)
 }
 
 func TestPromptCutsMessagesAddressedToOthers(t *testing.T) {
@@ -367,7 +367,7 @@ func TestPromptCutsMessagesAddressedToOthers(t *testing.T) {
 		{ID: 4, Sender: "YOU", Body: long + "@codex"},
 		{ID: 5, Sender: "CODEX", Body: long + "the trigger"},
 	}
-	got := (&Manager{}).buildPrompt(Registry[AgentID("claude")], store.Channel{Name: "general"}, standingRules(AgentID("claude")), 5, msgs)
+	got := (&Manager{}).buildPrompt(Registry[AgentID("claude")], store.Channel{Name: "general"}, standingRules(AgentID("claude")), nil, nil, 5, msgs)
 	if n := strings.Count(got, "addressed to others"); n != 2 {
 		t.Fatalf("cut %d messages, want the two that mention only codex", n)
 	}

@@ -8,7 +8,7 @@ The repository is `code-factory` and the command is `factory`. One file, `factor
 
 ## Status
 
-Early. The coordinator, chat, hand-off relay, issue board, gates and worktree commands work and are tested.
+Early. The coordinator, chat, hand-off relay, issue board, event-derived memory, gates and worktree commands work and are tested.
 Not built yet: refusing a hand-off until gates pass, opening pull requests and cost per issue.
 
 The [user guide](docs/USER-GUIDE.md) covers setup, configuration and daily use.
@@ -57,10 +57,11 @@ In the web UI, open the issue, choose "Open in Chat", and mention an agent with 
 | `issue_key` | Prefix for issue keys, for example `EX` gives `EX-1`. |
 | `statuses` | Board columns in order. Default: Backlog, To Do, In Progress, In Review, Done. |
 | `repos[]` | `slot` (worktree directory name), `path` (the primary checkout, relative to this file), `gates` (shell command run in the worktree). |
-| `agents[]` | `id` (the `@name`), `cli` (`claude`, `codex` or `agy`), `role`, `guide` (path to a role guide the agent must read), `models` (first is the default), `hand_off` (who acts next, in words), `aliases`, `sees_changes` (gets a diff summary each turn), `can` (issue rights). |
+| `agents[]` | `id` (the `@name`), `cli` (`claude`, `codex` or `agy`), `role`, `guide` (path to a role guide the agent must read), `models` (first is the default), `hand_off` (who acts next, in words), `aliases`, `sees_changes` (gets a diff summary each turn), `memory_kinds` (preferred memory kinds in briefs), `can` (issue and memory rights). |
+| `memory` | Optional tuning for canonical briefs and cache-aware session resets (`cache_ttl_seconds`, `reset_input_tokens`, `brief_max_items`, `brief_max_chars`). |
 
-Issue rights in `can`: `create`, `set`, `link`, `rank`, `move` (any status) or `move:<Status>`, and `*` for all.
-Every agent may read and comment. A person at the terminal or in the web UI may do anything.
+Issue and memory rights in `can`: `create`, `set`, `link`, `rank`, `move` (any status) or `move:<Status>`, `memory:project`, `memory:supersede`, `memory:quarantine`, `memory:*`, `memory:readonly`, and `*` for all.
+Every agent may read/comment on issues, query/show/reinforce memories, and record non-project memories. A person at the terminal or in the web UI may do anything.
 
 Set `FACTORY_<ID>_BIN` to run an agent through a different executable.
 

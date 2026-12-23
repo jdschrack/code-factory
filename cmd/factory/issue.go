@@ -155,6 +155,14 @@ func runIssue(args []string, defaultDB string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if chID, ok, err := st.ChannelIDByIssue(issue.Key); err == nil && ok {
+			_, _ = st.UpsertWorkState(store.WorkState{
+				ChannelID: chID,
+				IssueKey:  issue.Key,
+				Branch:    issue.Branch,
+				Stage:     issue.Status,
+			}, who, "issue_move", 0, 0)
+		}
 		fmt.Fprintf(out, "%s is %s\n", issue.Key, issue.Status)
 		return nil
 	case "set":
@@ -172,7 +180,16 @@ func runIssue(args []string, defaultDB string, out io.Writer) error {
 		if err != nil && rest[1] != "parent" && rest[1] != "branch" {
 			return err
 		}
-		_, err = st.UpdateIssue(rest[0], map[string]string{rest[1]: strings.TrimSpace(value)}, who)
+		updated, err := st.UpdateIssue(rest[0], map[string]string{rest[1]: strings.TrimSpace(value)}, who)
+		if err == nil && rest[1] == "branch" {
+			if chID, ok, err := st.ChannelIDByIssue(updated.Key); err == nil && ok {
+				_, _ = st.UpsertWorkState(store.WorkState{
+					ChannelID: chID,
+					IssueKey:  updated.Key,
+					Branch:    updated.Branch,
+				}, who, "issue_branch", 0, 0)
+			}
+		}
 		return err
 	case "link":
 		if err := need(3, "<from> <type> <to>"); err != nil {

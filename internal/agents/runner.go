@@ -60,11 +60,13 @@ const (
 	EventMessagePosted
 	// EventChannelsChanged covers channel create/archive, branch binding and relay config edits.
 	EventChannelsChanged
+	// EventMemoryChanged fires when canonical memory objects or work state change.
+	EventMemoryChanged
 )
 
 // String is the SSE event name for the kind.
 func (k EventKind) String() string {
-	return [...]string{"snapshot", "message", "channels"}[k]
+	return [...]string{"snapshot", "message", "channels", "memory"}[k]
 }
 
 // Event notifies the UI of worker progress or newly persisted messages.
@@ -517,11 +519,28 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 		return
 	}
 
+	// Cache-aware session reset: if an idle session's prompt cache has expired and its previous turn
+	// was large, re-anchor with a compact Canonical Brief instead of re-paying cold input tokens.
+	sessionReset := false
+	if sess.SessionID != "" {
+		if prevRun, ok, err := m.store.LastCompletedRun(task.ChannelID, string(id)); err == nil && shouldAutoResetSession(sess, prevRun, ok, Memory, time.Now().Unix()) {
+			sess.SessionID = ""
+			sessionReset = true
+			w.mu.Lock()
+			w.appendActivityLocked(chName, fmt.Sprintf("re-anchored session after idle cache expiry (prev input %d tokens)", prevRun.InputTokens))
+			w.mu.Unlock()
+		}
+	}
+
 	var delta []store.Message
 	if sess.LastSeenMsgID > 0 {
 		delta, err = m.store.ListMessagesSince(task.ChannelID, sess.LastSeenMsgID)
 	} else {
-		delta, err = m.store.ListMessages(task.ChannelID, 30)
+		limit := 30
+		if _, hasState, _ := m.store.GetWorkState(task.ChannelID); hasState {
+			limit = 8
+		}
+		delta, err = m.store.ListMessages(task.ChannelID, limit)
 	}
 	if err != nil {
 		m.recordWorkerError(id, task.ChannelID, chName, sess.SessionID, fmt.Sprintf("load messages: %v", err))
@@ -551,6 +570,47 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 		return
 	}
 
+	memBefore, _ := m.store.LatestMemoryEventID()
+	var brief *store.MemoryBrief
+	var memDeltas []store.MemoryEvidence
+	var injectedIDs []string
+	newMemWatermark := sess.LastSeenMemoryEventID
+
+	if sess.SessionID == "" {
+		b, bErr := m.store.SelectBrief(store.BriefOptions{
+			ChannelID:    ch.ID,
+			ChannelName:  ch.Name,
+			IssueKey:     issueKey(ch.Name),
+			Branch:       ch.Branch,
+			RepoSlots:    Slots(),
+			ChangedPaths: changedPaths(m.factoryRoot, ch.Branch),
+			RoleKinds:    meta.DefaultRoleMemoryKinds(),
+			MaxItems:     Memory.BriefMaxItems,
+			MaxChars:     Memory.BriefMaxChars,
+		})
+		if bErr == nil && (b.WorkState != nil || len(b.Memories) > 0) {
+			brief = &b
+			for _, mItem := range b.Memories {
+				injectedIDs = append(injectedIDs, mItem.ID)
+			}
+		}
+		if memBefore > newMemWatermark {
+			newMemWatermark = memBefore
+		}
+	} else {
+		deltas, latestMem, dErr := m.store.ListMemoryDeltasSince(sess.LastSeenMemoryEventID, crossChannelScopes(), ch.ID, 5)
+		if dErr == nil {
+			memDeltas = deltas
+			for _, mItem := range deltas {
+				injectedIDs = append(injectedIDs, mItem.ID)
+			}
+			if latestMem > newMemWatermark {
+				newMemWatermark = latestMem
+			}
+		}
+	}
+	_ = m.store.SetRunMemory(runID, injectedIDs, sessionReset)
+
 	ctx, cancel := context.WithCancel(m.rootCtx)
 	defer cancel()
 
@@ -571,8 +631,8 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	}
 	m.rulesMu.Unlock()
 
-	prompt := m.buildPrompt(meta, ch, rules, task.TriggerMsgID, delta)
-	reply, newSessionID, tokens, runErr := m.invokeCLI(ctx, id, task.ChannelID, ch.Name, ch.Branch, sess.SessionID, prompt)
+	prompt := m.buildPrompt(meta, ch, rules, brief, memDeltas, task.TriggerMsgID, delta)
+	reply, newSessionID, tokens, runErr := m.invokeCLI(ctx, id, task.ChannelID, runID, ch.Name, ch.Branch, sess.SessionID, prompt)
 	_ = m.store.SetRunTokens(runID, tokens.input, tokens.cached, tokens.output)
 
 	if runErr != nil {
@@ -605,8 +665,18 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	if newSessionID == "" {
 		newSessionID = sess.SessionID
 	}
-	_ = m.store.UpsertSession(task.ChannelID, string(id), newSessionID, latestID)
+	memAfter, _ := m.store.LatestMemoryEventID()
+	if memAfter > newMemWatermark {
+		newMemWatermark = memAfter
+	}
+	_ = m.store.UpsertSessionWithMemory(task.ChannelID, string(id), newSessionID, latestID, newMemWatermark)
 	_ = m.store.UpdateRun(runID, "done", truncateLine(reply, 120), "")
+	_, _ = m.store.UpsertWorkState(store.WorkState{
+		ChannelID:     ch.ID,
+		IssueKey:      issueKey(ch.Name),
+		Branch:        ch.Branch,
+		LastHandoffBy: meta.Display,
+	}, meta.Display, "handoff", posted.ID, runID)
 	m.rulesMu.Lock()
 	m.rulesSent[rulesKey] = rulesStamp
 	m.rulesMu.Unlock()
@@ -620,6 +690,9 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 
 	m.emit(Event{Kind: EventMessagePosted, Agent: id, ChannelID: task.ChannelID})
 	m.emit(Event{Kind: EventSnapshot, Agent: id, ChannelID: task.ChannelID})
+	if memAfter > memBefore {
+		m.emit(Event{Kind: EventMemoryChanged, Agent: id, ChannelID: task.ChannelID})
+	}
 
 	peers := ParseMentions(reply, false, id)
 	relayOn, maxHops := m.RelayConfig()
@@ -737,6 +810,7 @@ func (m *Manager) sessionRules(meta AgentMeta, ch store.Channel) (text, stamp st
 	fmt.Fprintf(&b, "- To refer to a teammate without waking them, write the name without the @ sign: %s.\n", teammates(""))
 	b.WriteString(handOffRule(meta))
 	fmt.Fprintf(&b, "- Issues: the board is built in. Run `factory issue help` for the commands; `factory issue show <key>` prints an issue with its comments. Before you hand off, comment what you did on the story's issue with `factory issue comment <key> <text>`. Statuses, in order: %s.\n", strings.Join(Statuses, ", "))
+	b.WriteString("- Memory: run `factory memory help` for cross-story memory. Use `factory memory query <terms>` or `show <MEM-ID>` for details, and `record`/`supersede` reusable helpers (`reuse`), rulings (`ruling`), pitfalls (`pitfall`), or decisions (`decision`) so future stories do not duplicate work.\n")
 	fmt.Fprintf(&b, "- Keep the work moving until the story is done: never end a turn on a story without either a hand-off, a direct question for %s, or a statement that the story is finished. Stop for %s only when you need their decision.\n", Sponsor, Sponsor)
 	if ch.Branch != "" && len(Repos) > 0 {
 		fmt.Fprintf(&b, "- Gates: from the factory root run `factory gates %s`. It runs the gates of each changed worktree once per tree state and replays the stored result while the tree is unchanged, so quote its result lines as your evidence.\n", ch.Branch)
@@ -781,7 +855,96 @@ func changeSummary(root, branch string) string {
 	return b.String()
 }
 
-func (m *Manager) buildPrompt(meta AgentMeta, ch store.Channel, rules string, triggerMsgID int64, messages []store.Message) string {
+func shouldAutoResetSession(sess store.Session, prevRun store.Run, hasPrev bool, cfg MemoryConfig, nowUnix int64) bool {
+	if sess.SessionID == "" || !hasPrev || cfg.ResetInputTokens <= 0 || cfg.CacheTTLSeconds <= 0 {
+		return false
+	}
+	if prevRun.InputTokens < int64(cfg.ResetInputTokens) || sess.UpdatedUnix <= 0 {
+		return false
+	}
+	return nowUnix-sess.UpdatedUnix >= int64(cfg.CacheTTLSeconds)
+}
+
+func crossChannelScopes() []string {
+	scopes := []string{"project"}
+	for _, slot := range Slots() {
+		scopes = append(scopes, "repo:"+strings.ToLower(slot))
+	}
+	return scopes
+}
+
+func changedPaths(root, branch string) []string {
+	if root == "" || branch == "" || !filepath.IsLocal(branch) {
+		return nil
+	}
+	var out []string
+	for _, slot := range Slots() {
+		dir := filepath.Join(root, "worktrees", branch, slot)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		diffOut, _ := exec.CommandContext(ctx, "git", "-C", dir, "diff", "--name-only", "main").Output()
+		untrackedOut, _ := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "--others", "--exclude-standard").Output()
+		cancel()
+		for _, raw := range []string{string(diffOut), string(untrackedOut)} {
+			for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+				if line = strings.TrimSpace(line); line != "" {
+					out = append(out, line)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func formatMemoryPointer(m store.MemoryEvidence) string {
+	pathNote := ""
+	if m.PathPrefix != "" {
+		pathNote = " path=" + m.PathPrefix
+	}
+	cite := m.Provenance.Citation()
+	if cite != "" {
+		cite = " (" + cite + ")"
+	}
+	return fmt.Sprintf("- [%s|%s|%s%s] %s%s\n", m.ID, m.Kind, m.Scope, pathNote, m.Summary, cite)
+}
+
+func writeBrief(b *strings.Builder, brief *store.MemoryBrief) {
+	if brief == nil {
+		return
+	}
+	if brief.WorkState != nil {
+		ws := brief.WorkState
+		b.WriteString("Current canonical work state:\n")
+		if ws.Stage != "" {
+			fmt.Fprintf(b, "- Stage: %s\n", ws.Stage)
+		}
+		if ws.Goal != "" {
+			fmt.Fprintf(b, "- Goal: %s\n", ws.Goal)
+		}
+		if ws.LastGateSummary != "" {
+			fmt.Fprintf(b, "- Latest gates: %s\n", ws.LastGateSummary)
+		}
+		if len(ws.OpenFindings) > 0 {
+			fmt.Fprintf(b, "- Open findings: %s\n", strings.Join(ws.OpenFindings, "; "))
+		}
+		if len(ws.DecisionsMade) > 0 {
+			fmt.Fprintf(b, "- Story decisions: %s\n", strings.Join(ws.DecisionsMade, "; "))
+		}
+	}
+	if len(brief.Memories) > 0 {
+		b.WriteString("Relevant long-term memories (run `factory memory show <ID>` for details):\n")
+		for _, m := range brief.Memories {
+			b.WriteString(formatMemoryPointer(m))
+		}
+		if brief.Truncated > 0 {
+			fmt.Fprintf(b, "(%d more scoped memories available via `factory memory query`)\n", brief.Truncated)
+		}
+	}
+}
+
+func (m *Manager) buildPrompt(meta AgentMeta, ch store.Channel, rules string, brief *store.MemoryBrief, memDeltas []store.MemoryEvidence, triggerMsgID int64, messages []store.Message) string {
 	for i, msg := range messages {
 		targets := ParseMentions(msg.Body, true, "")
 		forOthers := !slices.Contains(targets, meta.ID) && (len(targets) > 0 || msg.Sender != "YOU")
@@ -815,6 +978,7 @@ func (m *Manager) buildPrompt(meta AgentMeta, ch store.Channel, rules string, tr
 		fmt.Fprintf(&b, "Issue: %s. Its description is the spec for this channel: read it with `factory issue show %s` before you act.\n", key, key)
 	}
 	b.WriteString(rules)
+	writeBrief(&b, brief)
 	if meta.SeesChanges {
 		if changes := changeSummary(m.factoryRoot, ch.Branch); changes != "" {
 			fmt.Fprintf(&b, "Worktree changes against main right now:\n%s", changes)
@@ -826,6 +990,12 @@ func (m *Manager) buildPrompt(meta AgentMeta, ch store.Channel, rules string, tr
 	}
 	for _, msg := range messages {
 		fmt.Fprintf(&b, "[%s] %s: %s\n", msg.CreatedAt, msg.Sender, msg.Body)
+	}
+	if len(memDeltas) > 0 {
+		b.WriteString("New cross-channel memories recorded since your last turn:\n")
+		for _, dm := range memDeltas {
+			b.WriteString(formatMemoryPointer(dm))
+		}
 	}
 	return b.String()
 }
@@ -904,7 +1074,7 @@ func buildCLIArgs(cli string, addDirs []string, sessionID, codexOutFile, model, 
 
 type tokenUsage struct{ input, cached, output int64 }
 
-func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID int64, chName, branch, sessionID, prompt string) (string, string, tokenUsage, error) {
+func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID int64, chName, branch, sessionID, prompt string) (string, string, tokenUsage, error) {
 	meta := Registry[id]
 	bin := meta.Binary()
 	addDirs := m.addDirs(branch)
@@ -939,7 +1109,12 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID int64, ch
 		cmd.Env = append(os.Environ(), "CODEX_HOME="+codexHome)
 	}
 	// shortcut: the name is taken on trust, an agent can set another's; issue a per-run token once roles run in separate containers.
-	cmd.Env = append(cmd.Environ(), "FACTORY_AGENT="+string(id), "FACTORY_ROOT="+m.factoryRoot)
+	cmd.Env = append(cmd.Environ(),
+		"FACTORY_AGENT="+string(id),
+		"FACTORY_ROOT="+m.factoryRoot,
+		"FACTORY_CHANNEL="+chName,
+		"FACTORY_RUN_ID="+strconv.FormatInt(runID, 10),
+	)
 	// Setsid, not Setpgid: with a controlling terminal, an agent that opens /dev/tty from a background group is frozen by SIGTTIN/SIGTTOU.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {

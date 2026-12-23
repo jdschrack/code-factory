@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/jdschrack/code-factory/internal/agents"
+	"github.com/jdschrack/code-factory/internal/store"
 )
 
 func git(dir string, env []string, args ...string) (string, error) {
@@ -51,7 +52,7 @@ func mainTree(dir string) string {
 	return ""
 }
 
-func runGates(args []string, root string, out io.Writer) error {
+func runGates(args []string, root, dbPath string, out io.Writer) error {
 	if len(args) != 1 || !filepath.IsLocal(args[0]) {
 		return errors.New("usage: factory gates <branch>")
 	}
@@ -61,6 +62,7 @@ func runGates(args []string, root string, out io.Writer) error {
 		return err
 	}
 	found, failed := false, false
+	var summaryParts []string
 	for _, repo := range agents.Repos {
 		dir := filepath.Join(root, "worktrees", branch, repo.Slot)
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
@@ -83,7 +85,34 @@ func runGates(args []string, root string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		short := tree
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		if passed {
+			summaryParts = append(summaryParts, fmt.Sprintf("PASS %s@%s", repo.Slot, short))
+		} else {
+			summaryParts = append(summaryParts, fmt.Sprintf("FAIL %s@%s", repo.Slot, short))
+		}
 		failed = failed || !passed
+	}
+	if len(summaryParts) > 0 && dbPath != "" {
+		if _, err := os.Stat(dbPath); err == nil {
+			if st, err := store.Open(dbPath); err == nil {
+				if chID, ok, err := st.ChannelIDByBranch(branch); err == nil && ok {
+					who := os.Getenv("FACTORY_AGENT")
+					if who == "" {
+						who = agents.Sponsor
+					}
+					_, _ = st.UpsertWorkState(store.WorkState{
+						ChannelID:       chID,
+						Branch:          branch,
+						LastGateSummary: strings.Join(summaryParts, "; "),
+					}, strings.ToUpper(who), "gate", 0, 0)
+				}
+				_ = st.Close()
+			}
+		}
 	}
 	switch {
 	case !found:

@@ -1,7 +1,7 @@
 'use strict';
 
 const TOKEN = document.querySelector('meta[name=factory-token]').content;
-const TABS = ['chat', 'board', 'agents', 'runs', 'changes'];
+const TABS = ['chat', 'board', 'agents', 'runs', 'changes', 'memory'];
 // An agent's place in the roster is its station on the line; its number and hue travel with its name.
 const stationIndex = name => S.agents.findIndex(a => a.meta.id === String(name).toLowerCase());
 const station = name => (stationIndex(name) < 0 ? null : String(stationIndex(name) % 6));
@@ -24,6 +24,7 @@ const S = {
   agents: [], models: {}, relay: {}, runs: [], issues: {}, project: '',
   selAgent: '', usage: null, tab: 'chat',
   changes: [], changeSel: null,
+  memory: [], memScopes: [], memKinds: ['reuse', 'ruling', 'pitfall', 'decision'],
 };
 
 // h builds DOM nodes; children are appended as text, never parsed as HTML.
@@ -509,11 +510,13 @@ const RUN_COLS = [
   { key: 'channel_name', label: 'Channel', pick: true }, { key: 'hop', label: 'Hop', num: true },
   { key: 'started_at', label: 'Started' }, { key: 'finished_at', label: 'Finished' },
   { key: 'input_tokens', label: 'Tokens in', num: true }, { key: 'cached_tokens', label: 'Cached', num: true }, { key: 'output_tokens', label: 'Out', num: true },
+  { key: 'memory', label: 'Memory' },
   { key: 'note', label: 'Summary' },
 ];
 const runView = { sort: 'id', desc: true, filter: {} };
 const runNote = r => (r.error || r.summary || '').replace(/[*`#]/g, '').replace(/\s+/g, ' ');
-const runValue = (r, key) => (key === 'note' ? runNote(r) : r[key] ?? '');
+const runMem = r => ((r.session_reset ? 'reset ' : '') + (r.injected_memory_ids || '')).trim();
+const runValue = (r, key) => (key === 'note' ? runNote(r) : key === 'memory' ? runMem(r) : r[key] ?? '');
 // A list column matches exactly, a number column is a minimum, and a text column matches any part.
 const runMatches = r => RUN_COLS.every(c => {
   const want = runView.filter[c.key];
@@ -580,10 +583,16 @@ function renderRuns() {
   const cell = (label, v, cls) => h('td', { class: cls, 'data-label': label }, v);
   const when = (label, t) => h('td', { class: 'when', 'data-label': label, title: t }, t.replace(/^\d{4}-/, '').replace(/ [A-Z]{2,5}$/, ''));
   const sum = field => rows.reduce((n, r) => n + r[field], 0).toLocaleString();
-  $('run-totals').replaceChildren(...[['Shown', filtered ? `${rows.length} of ${S.runs.length}` : String(rows.length)], ['Tokens in', sum('input_tokens')], ['Cached', sum('cached_tokens')], ['Tokens out', sum('output_tokens')]]
+  const uncached = rows.reduce((n, r) => n + Math.max(0, r.input_tokens - r.cached_tokens), 0).toLocaleString();
+  $('run-totals').replaceChildren(...[['Shown', filtered ? `${rows.length} of ${S.runs.length}` : String(rows.length)], ['Tokens in', sum('input_tokens')], ['Uncached', uncached], ['Cached', sum('cached_tokens')], ['Tokens out', sum('output_tokens')]]
     .map(([label, v]) => h('div', null, h('dt', null, label), h('dd', { class: 'num' }, v))));
   $('run-rows').replaceChildren(...rows.map(r => {
     const note = runNote(r) || 'No summary';
+    const memIds = (r.injected_memory_ids || '').split(',').map(s => s.trim()).filter(Boolean);
+    const memCell = h('td', { 'data-label': 'Memory' },
+      r.session_reset && h('span', { class: 'tag', 'data-status': 'interrupted', title: 'Session auto-reset after idle cache expiry' }, 'reset'),
+      ...memIds.map(id => h('button', { type: 'button', class: 'mem-id-link', onclick: () => openMemory(id) }, id)),
+      !r.session_reset && !memIds.length && h('span', { class: 'muted' }, '—'));
     return h('tr', null,
       cell('Run', String(r.id), 'num'),
       h('td', { class: 'who', 'data-label': 'Agent', 'data-station': station(r.agent) }, r.agent),
@@ -591,6 +600,7 @@ function renderRuns() {
       cell('Channel', r.channel_name ? '#' + r.channel_name : 'No channel', 'chan'), cell('Hop', String(r.hop), 'num'),
       when('Started', r.started_at), when('Finished', r.finished_at || 'Not finished'),
       cell('Tokens in', r.input_tokens.toLocaleString(), 'num'), cell('Cached', r.cached_tokens.toLocaleString(), 'num'), cell('Out', r.output_tokens.toLocaleString(), 'num'),
+      memCell,
       h('td', { class: 'wrap', 'data-label': 'Summary', title: note }, note));
   }));
   if (!rows.length) {
@@ -915,6 +925,174 @@ function queueChanges() {
   }, 2000);
 }
 
+// ---- Memory: canonical event-derived memories & evidence ----
+
+function memCite(m) {
+  const p = m.provenance || {};
+  const parts = [];
+  if (p.channel_name) parts.push('#' + p.channel_name);
+  if (p.message_id) parts.push('msg#' + p.message_id);
+  if (p.issue_key) parts.push(p.issue_key);
+  if (p.commit_sha) parts.push(p.commit_sha.slice(0, 8));
+  return parts.join(' ') || (p.event_id ? 'ev#' + p.event_id : '—');
+}
+
+async function loadMemory() {
+  const params = new URLSearchParams();
+  const q = $('mem-search')?.value.trim() || '';
+  const sc = $('mem-scope')?.value || '';
+  const kind = $('mem-kind')?.value || '';
+  const hist = $('mem-history')?.checked || false;
+  if (q) params.set('q', q);
+  if (sc) params.set('scope', sc);
+  if (kind) params.set('kind', kind);
+  if (hist) params.set('history', '1');
+  try {
+    const data = await api('GET', '/api/memory' + (params.toString() ? '?' + params : ''));
+    S.memory = data.memories || [];
+    S.memScopes = data.scopes || ['project'];
+    S.memKinds = data.kinds || ['reuse', 'ruling', 'pitfall', 'decision'];
+    const scopeSel = $('mem-scope');
+    if (scopeSel) {
+      const cur = scopeSel.value;
+      const allScopes = [...new Set([...S.memScopes, ...S.memory.map(m => m.scope)])].sort();
+      scopeSel.replaceChildren(h('option', { value: '' }, 'All scopes'), ...allScopes.map(v => h('option', { value: v }, v)));
+      scopeSel.value = allScopes.includes(cur) ? cur : '';
+    }
+    setCount('memory', S.memory.filter(m => m.status === 'active').length);
+    renderMemory();
+  } catch (err) {
+    fail(err);
+  }
+}
+
+function renderMemory() {
+  const tbody = $('memory-rows');
+  if (!tbody) return;
+  if (!S.memory.length) {
+    tbody.replaceChildren(h('tr', null, h('td', { colspan: '7', class: 'muted' },
+      'No memories recorded yet. Agents record reusable helpers, rulings, pitfalls and decisions with `factory memory record`, or add one with New memory.')));
+    return;
+  }
+  tbody.replaceChildren(...S.memory.map(m => {
+    const p = m.provenance || {};
+    const src = p.channel_name
+      ? h('a', {
+          href: '#chat/' + encodeURIComponent(p.channel_name),
+          onclick: e => { e.stopPropagation(); },
+        }, memCite(m))
+      : h('span', { class: 'muted' }, memCite(m));
+    return h('tr', { class: 'mem-row', onclick: () => openMemory(m.id) },
+      h('td', { class: 'num', 'data-label': 'ID' }, h('button', { type: 'button', class: 'mem-id-link', onclick: e => { e.stopPropagation(); openMemory(m.id); } }, m.id)),
+      h('td', { 'data-label': 'Kind' }, h('span', { class: 'tag' }, m.kind)),
+      h('td', { class: 'num', 'data-label': 'Scope' }, m.scope + (m.path_prefix ? ' · ' + m.path_prefix : '')),
+      h('td', { 'data-label': 'Status' }, h('span', { class: 'tag', 'data-status': m.status }, m.status)),
+      h('td', { class: 'num', 'data-label': 'Used' }, String(m.reinforce_count || 0)),
+      h('td', { class: 'wrap', 'data-label': 'Summary', title: m.summary }, m.summary),
+      h('td', { class: 'chan', 'data-label': 'Source' }, src));
+  }));
+}
+
+async function openMemory(id) {
+  try {
+    const d = await api('GET', '/api/memory/' + encodeURIComponent(id));
+    showMemory(d);
+  } catch (err) {
+    fail(err);
+  }
+}
+
+function showMemory(d) {
+  const m = d.memory;
+  const p = m.provenance || {};
+  const field = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value || '—'));
+  const act = async (action) => {
+    try {
+      const updated = await api('POST', `/api/memory/${encodeURIComponent(m.id)}/lifecycle`, { action });
+      showMemory(updated);
+      loadMemory();
+      toast(`${m.id}: ${action} applied.`);
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const main = h('div', { class: 'issue-main' },
+    h('section', null, h('h3', { class: 'card-head' }, 'Content'), h('div', { class: 'issue-desc', tabindex: 0 }, md(d.html))),
+    (m.supersedes || []).length > 0 && h('section', null, h('h3', { class: 'card-head' }, 'Supersedes'),
+      h('div', { class: 'row' }, m.supersedes.map(id => h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => openMemory(id) }, id)))),
+    m.superseded_by && h('section', null, h('h3', { class: 'card-head' }, 'Superseded by'),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => openMemory(m.superseded_by) }, m.superseded_by))),
+    (m.versions || []).length > 0 && h('section', null, h('h3', { class: 'card-head' }, 'Version history'),
+      h('ul', { class: 'issue-rows' }, m.versions.map(v =>
+        h('li', { class: 'issue-note' },
+          h('small', null, `v${v.version} · ${v.actor} · ${v.created_at}${v.reason ? ' · ' + v.reason : ''}`),
+          h('p', null, v.summary))))));
+
+  const side = h('dl', { class: 'issue-side' },
+    field('Status', h('span', { class: 'tag', 'data-status': m.status }, m.status)),
+    field('Kind', m.kind),
+    field('Scope', m.scope),
+    field('Path prefix', m.path_prefix),
+    field('Reinforced', String(m.reinforce_count || 0)),
+    field('Created by', `${m.created_by} · ${m.created_at}`),
+    field('Provenance', memCite(m)));
+
+  const foot = [
+    m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => act('reinforce') }, 'Reinforce'),
+    m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => supersedeMemoryDialog(m) }, 'Supersede'),
+    m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => act('archive') }, 'Archive'),
+    m.status === 'active' && h('button', { type: 'button', class: 'btn btn--danger btn--sm', onclick: () => act('quarantine') }, 'Quarantine'),
+    m.status !== 'active' && m.status !== 'superseded' && h('button', { type: 'button', class: 'btn btn--sm', onclick: () => act('activate') }, 'Restore'),
+    p.channel_name && h('button', {
+      type: 'button', class: 'btn btn--sm',
+      onclick: () => { $('modal').close(); location.hash = 'chat/' + encodeURIComponent(p.channel_name); },
+    }, 'Open #' + p.channel_name),
+  ];
+  openModal(`${m.id} · ${m.title}`, h('div', { class: 'issue' }, main, side), ...foot);
+}
+
+function newMemoryDialog() {
+  const input = (label, el) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), el);
+  const kind = h('select', { class: 'select' }, options(S.memKinds, 'ruling'));
+  const scope = h('input', { class: 'input', value: S.memScopes[0] || 'project', placeholder: 'project or repo:<slot>', required: true });
+  const pathPrefix = h('input', { class: 'input', placeholder: 'Optional e.g. internal/auth/' });
+  const title = h('input', { class: 'input', required: true, maxlength: 200 });
+  const body = h('textarea', { class: 'input', rows: 6, required: true, placeholder: 'Concrete reusable helper, ruling, pitfall, or architectural decision.' });
+  formDialog('New memory', 'Record memory', async () => {
+    const d = await api('POST', '/api/memory', {
+      kind: kind.value, scope: scope.value.trim(), path_prefix: pathPrefix.value.trim(), title: title.value.trim(), body: body.value.trim(),
+    });
+    loadMemory();
+    toast(`${d.memory.id} recorded.`);
+  }, input('Kind', kind), input('Scope', scope), input('Path prefix', pathPrefix), input('Title', title), input('Body', body));
+  title.focus();
+}
+
+function supersedeMemoryDialog(m) {
+  const input = (label, el) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), el);
+  const title = h('input', { class: 'input', value: m.title, required: true, maxlength: 200 });
+  const reason = h('input', { class: 'input', placeholder: 'Why is this replacing ' + m.id + '?', required: true });
+  const body = h('textarea', { class: 'input', rows: 6, required: true }, m.body);
+  formDialog(`Supersede ${m.id}`, 'Replace memory', async () => {
+    const d = await api('POST', `/api/memory/${encodeURIComponent(m.id)}/supersede`, {
+      title: title.value.trim(), reason: reason.value.trim(), body: body.value.trim(),
+    });
+    loadMemory();
+    toast(`${d.memory.id} supersedes ${m.id}.`);
+  }, input('Title', title), input('Reason', reason), input('Replacement body', body));
+  reason.focus();
+}
+
+async function rebuildMemory() {
+  try {
+    const { indexed } = await api('POST', '/api/memory/rebuild', {});
+    loadMemory();
+    toast(`Rebuilt memory index (${indexed} active).`);
+  } catch (err) {
+    fail(err);
+  }
+}
+
 // ---- Tabs, live events, boot ----
 
 function switchTab(tab) {
@@ -928,6 +1106,7 @@ function switchTab(tab) {
   if (tab === 'board') loadBoard();
   if (tab === 'agents' && !S.usage) loadUsage();
   if (tab === 'changes') loadChanges().catch(fail);
+  if (tab === 'memory') loadMemory();
 }
 
 function setConn(ok) {
@@ -965,6 +1144,9 @@ function connect() {
   es.addEventListener('channels', () => {
     loadChannels().catch(() => {});
     queueAgents();
+  });
+  es.addEventListener('memory', () => {
+    loadMemory();
   });
 }
 
@@ -1019,6 +1201,12 @@ async function boot() {
   $('cancel-all').addEventListener('click', () => cancel('all'));
   $('refresh-usage').addEventListener('click', loadUsage);
   $('clear-run-filters').addEventListener('click', clearRunFilters);
+  $('mem-search').addEventListener('input', loadMemory);
+  $('mem-scope').addEventListener('change', loadMemory);
+  $('mem-kind').addEventListener('change', loadMemory);
+  $('mem-history').addEventListener('change', loadMemory);
+  $('rebuild-memory').addEventListener('click', rebuildMemory);
+  $('new-memory').addEventListener('click', newMemoryDialog);
 
   try {
     const b = await api('GET', '/api/bootstrap');
@@ -1030,6 +1218,7 @@ async function boot() {
     setAgents(b);
     route();
     loadBoard();
+    loadMemory();
   } catch (err) {
     fail(err);
   }

@@ -36,31 +36,35 @@ type Message struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// Session tracks an agent's resumable CLI session and unread watermark per channel.
+// Session tracks an agent's resumable CLI session and unread watermarks per channel.
 type Session struct {
-	ChannelID     int64
-	Agent         string
-	SessionID     string
-	LastSeenMsgID int64
-	UpdatedAt     string
+	ChannelID             int64
+	Agent                 string
+	SessionID             string
+	LastSeenMsgID         int64
+	LastSeenMemoryEventID int64
+	UpdatedAt             string
+	UpdatedUnix           int64
 }
 
 // Run records an async agent invocation lifecycle in SQLite.
 type Run struct {
-	ID           int64  `json:"id"`
-	ChannelID    int64  `json:"channel_id"`
-	ChannelName  string `json:"channel_name"`
-	Agent        string `json:"agent"`
-	TriggerMsgID int64  `json:"trigger_msg_id"`
-	Hop          int    `json:"hop"`
-	Status       string `json:"status"`
-	Summary      string `json:"summary"`
-	Error        string `json:"error"`
-	StartedAt    string `json:"started_at"`
-	FinishedAt   string `json:"finished_at"`
-	InputTokens  int64  `json:"input_tokens"` // includes CachedTokens
-	CachedTokens int64  `json:"cached_tokens"`
-	OutputTokens int64  `json:"output_tokens"`
+	ID                int64  `json:"id"`
+	ChannelID         int64  `json:"channel_id"`
+	ChannelName       string `json:"channel_name"`
+	Agent             string `json:"agent"`
+	TriggerMsgID      int64  `json:"trigger_msg_id"`
+	Hop               int    `json:"hop"`
+	Status            string `json:"status"`
+	Summary           string `json:"summary"`
+	Error             string `json:"error"`
+	StartedAt         string `json:"started_at"`
+	FinishedAt        string `json:"finished_at"`
+	InputTokens       int64  `json:"input_tokens"` // includes CachedTokens
+	CachedTokens      int64  `json:"cached_tokens"`
+	OutputTokens      int64  `json:"output_tokens"`
+	InjectedMemoryIDs string `json:"injected_memory_ids"`
+	SessionReset      bool   `json:"session_reset"`
 }
 
 // Store wraps the SQLite WAL database backing channels, messages, sessions, and runs.
@@ -144,7 +148,9 @@ func (s *Store) migrate() error {
 			agent TEXT NOT NULL,
 			session_id TEXT NOT NULL DEFAULT '',
 			last_seen_msg_id INTEGER NOT NULL DEFAULT 0,
+			last_seen_memory_event_id INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL,
+			updated_unix INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (channel_id, agent)
 		);`,
 		`CREATE TABLE IF NOT EXISTS agent_runs (
@@ -160,7 +166,9 @@ func (s *Store) migrate() error {
 			finished_at TEXT NOT NULL DEFAULT '',
 			input_tokens INTEGER NOT NULL DEFAULT 0,
 			cached_tokens INTEGER NOT NULL DEFAULT 0,
-			output_tokens INTEGER NOT NULL DEFAULT 0
+			output_tokens INTEGER NOT NULL DEFAULT 0,
+			injected_memory_ids TEXT NOT NULL DEFAULT '',
+			session_reset INTEGER NOT NULL DEFAULT 0
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(id DESC);`,
 		`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
@@ -192,10 +200,109 @@ func (s *Store) migrate() error {
 			type TEXT NOT NULL,
 			PRIMARY KEY (from_key, to_key, type)
 		);`,
+		`CREATE TABLE IF NOT EXISTS memory_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			event_type TEXT NOT NULL,
+			actor TEXT NOT NULL,
+			object_id TEXT NOT NULL DEFAULT '',
+			channel_id INTEGER NOT NULL DEFAULT 0,
+			message_id INTEGER NOT NULL DEFAULT 0,
+			run_id INTEGER NOT NULL DEFAULT 0,
+			issue_key TEXT NOT NULL DEFAULT '',
+			commit_sha TEXT NOT NULL DEFAULT '',
+			caused_by_event_id INTEGER NOT NULL DEFAULT 0,
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			created_at TEXT NOT NULL,
+			created_unix INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_memory_events_object ON memory_events(object_id, id);`,
+		`CREATE TABLE IF NOT EXISTS memory_objects (
+			id TEXT PRIMARY KEY COLLATE NOCASE,
+			seq INTEGER NOT NULL UNIQUE,
+			obj_type TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			scope TEXT NOT NULL,
+			path_prefix TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			body TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			version INTEGER NOT NULL DEFAULT 1,
+			reinforce_count INTEGER NOT NULL DEFAULT 0,
+			created_by TEXT NOT NULL,
+			source_event_id INTEGER NOT NULL REFERENCES memory_events(id),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			last_used_at TEXT NOT NULL,
+			updated_unix INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_memory_objects_scope_status ON memory_objects(status, scope);`,
+		`CREATE TABLE IF NOT EXISTS memory_versions (
+			object_id TEXT NOT NULL REFERENCES memory_objects(id) ON DELETE CASCADE,
+			version INTEGER NOT NULL,
+			title TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			body TEXT NOT NULL,
+			actor TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			event_id INTEGER NOT NULL REFERENCES memory_events(id),
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (object_id, version)
+		);`,
+		`CREATE TABLE IF NOT EXISTS memory_relations (
+			from_id TEXT NOT NULL REFERENCES memory_objects(id) ON DELETE CASCADE,
+			to_id TEXT NOT NULL REFERENCES memory_objects(id) ON DELETE CASCADE,
+			rel_type TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (from_id, to_id, rel_type)
+		);`,
+		`CREATE TABLE IF NOT EXISTS work_states (
+			channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+			issue_key TEXT NOT NULL DEFAULT '',
+			branch TEXT NOT NULL DEFAULT '',
+			stage TEXT NOT NULL DEFAULT '',
+			goal TEXT NOT NULL DEFAULT '',
+			open_findings TEXT NOT NULL DEFAULT '[]',
+			decisions_made TEXT NOT NULL DEFAULT '[]',
+			last_gate_summary TEXT NOT NULL DEFAULT '',
+			last_handoff_by TEXT NOT NULL DEFAULT '',
+			last_event_id INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_work_states_issue ON work_states(issue_key);`,
+		`CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+			object_id UNINDEXED,
+			scope,
+			kind,
+			path_prefix,
+			title,
+			summary,
+			body
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
+			if strings.Contains(stmt, "USING fts5") {
+				return fmt.Errorf("migrate sqlite (build with -tags sqlite_fts5): %w", err)
+			}
 			return fmt.Errorf("migrate sqlite: %w", err)
+		}
+	}
+	for _, upgrade := range []struct{ table, column, ddl string }{
+		{"agent_sessions", "last_seen_memory_event_id", `ALTER TABLE agent_sessions ADD COLUMN last_seen_memory_event_id INTEGER NOT NULL DEFAULT 0`},
+		{"agent_sessions", "updated_unix", `ALTER TABLE agent_sessions ADD COLUMN updated_unix INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "injected_memory_ids", `ALTER TABLE agent_runs ADD COLUMN injected_memory_ids TEXT NOT NULL DEFAULT ''`},
+		{"agent_runs", "session_reset", `ALTER TABLE agent_runs ADD COLUMN session_reset INTEGER NOT NULL DEFAULT 0`},
+	} {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)`,
+			upgrade.table, upgrade.column).Scan(&exists); err != nil {
+			return fmt.Errorf("migrate sqlite: %w", err)
+		}
+		if !exists {
+			if _, err := tx.Exec(upgrade.ddl); err != nil {
+				return fmt.Errorf("migrate sqlite: %w", err)
+			}
 		}
 	}
 	if _, err := tx.Exec(
@@ -232,6 +339,23 @@ func (s *Store) ListChannels() ([]Channel, error) {
 		out = append(out, ch)
 	}
 	return out, rows.Err()
+}
+
+// GetChannelByID fetches a single channel by primary key.
+func (s *Store) GetChannelByID(id int64) (Channel, error) {
+	var ch Channel
+	err := s.db.QueryRow(`
+		SELECT c.id, c.name, c.branch, c.created_at,
+		       COUNT(m.id) AS message_count
+		FROM channels c
+		LEFT JOIN messages m ON m.channel_id = c.id
+		WHERE c.id = ?
+		GROUP BY c.id
+	`, id).Scan(&ch.ID, &ch.Name, &ch.Branch, &ch.CreatedAt, &ch.MessageCount)
+	if err != nil {
+		return Channel{}, err
+	}
+	return ch, nil
 }
 
 // GetChannel fetches a single channel by normalized name.
@@ -381,14 +505,18 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	return out, rows.Err()
 }
 
-// GetSession returns the stored CLI session and unread cursor for (channelID, agent).
+// GetSession returns the stored CLI session and unread cursors for (channelID, agent).
 func (s *Store) GetSession(channelID int64, agent string) (Session, error) {
 	var sess Session
 	err := s.db.QueryRow(`
-		SELECT channel_id, agent, session_id, last_seen_msg_id, updated_at
+		SELECT channel_id, agent, session_id, last_seen_msg_id, last_seen_memory_event_id, updated_at, updated_unix
 		FROM agent_sessions
 		WHERE channel_id = ? AND agent = ?
-	`, channelID, agent).Scan(&sess.ChannelID, &sess.Agent, &sess.SessionID, &sess.LastSeenMsgID, &sess.UpdatedAt)
+	`, channelID, agent).Scan(
+		&sess.ChannelID, &sess.Agent, &sess.SessionID,
+		&sess.LastSeenMsgID, &sess.LastSeenMemoryEventID,
+		&sess.UpdatedAt, &sess.UpdatedUnix,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{ChannelID: channelID, Agent: agent}, nil
 	}
@@ -397,24 +525,43 @@ func (s *Store) GetSession(channelID int64, agent string) (Session, error) {
 
 // UpsertSession saves an agent's session ID and last-seen message ID for a channel.
 func (s *Store) UpsertSession(channelID int64, agent, sessionID string, lastSeenMsgID int64) error {
+	now, unix := Now(), time.Now().Unix()
 	_, err := s.db.Exec(`
-		INSERT INTO agent_sessions (channel_id, agent, session_id, last_seen_msg_id, updated_at)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO agent_sessions (channel_id, agent, session_id, last_seen_msg_id, updated_at, updated_unix)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(channel_id, agent) DO UPDATE SET
 			session_id = excluded.session_id,
 			last_seen_msg_id = excluded.last_seen_msg_id,
-			updated_at = excluded.updated_at
-	`, channelID, agent, sessionID, lastSeenMsgID, Now())
+			updated_at = excluded.updated_at,
+			updated_unix = excluded.updated_unix
+	`, channelID, agent, sessionID, lastSeenMsgID, now, unix)
+	return err
+}
+
+// UpsertSessionWithMemory saves an agent's session ID, message cursor, and memory event cursor.
+func (s *Store) UpsertSessionWithMemory(channelID int64, agent, sessionID string, lastSeenMsgID, lastSeenMemoryEventID int64) error {
+	now, unix := Now(), time.Now().Unix()
+	_, err := s.db.Exec(`
+		INSERT INTO agent_sessions (channel_id, agent, session_id, last_seen_msg_id, last_seen_memory_event_id, updated_at, updated_unix)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(channel_id, agent) DO UPDATE SET
+			session_id = excluded.session_id,
+			last_seen_msg_id = excluded.last_seen_msg_id,
+			last_seen_memory_event_id = excluded.last_seen_memory_event_id,
+			updated_at = excluded.updated_at,
+			updated_unix = excluded.updated_unix
+	`, channelID, agent, sessionID, lastSeenMsgID, lastSeenMemoryEventID, now, unix)
 	return err
 }
 
 // ResetSessions clears saved session IDs in a channel for one agent or all agents.
 func (s *Store) ResetSessions(channelID int64, agent string) error {
+	now, unix := Now(), time.Now().Unix()
 	if agent == "" || agent == "all" {
-		_, err := s.db.Exec(`UPDATE agent_sessions SET session_id = '', updated_at = ? WHERE channel_id = ?`, Now(), channelID)
+		_, err := s.db.Exec(`UPDATE agent_sessions SET session_id = '', updated_at = ?, updated_unix = ? WHERE channel_id = ?`, now, unix, channelID)
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE agent_sessions SET session_id = '', updated_at = ? WHERE channel_id = ? AND agent = ?`, Now(), channelID, agent)
+	_, err := s.db.Exec(`UPDATE agent_sessions SET session_id = '', updated_at = ?, updated_unix = ? WHERE channel_id = ? AND agent = ?`, now, unix, channelID, agent)
 	return err
 }
 
@@ -443,6 +590,44 @@ func (s *Store) SetRunTokens(runID, input, cached, output int64) error {
 	_, err := s.db.Exec(`UPDATE agent_runs SET input_tokens = ?, cached_tokens = ?, output_tokens = ? WHERE id = ?`,
 		input, cached, output, runID)
 	return err
+}
+
+// SetRunMemory records which memory IDs were injected for a run and whether the session was auto-reset.
+func (s *Store) SetRunMemory(runID int64, memoryIDs []string, sessionReset bool) error {
+	reset := 0
+	if sessionReset {
+		reset = 1
+	}
+	_, err := s.db.Exec(`UPDATE agent_runs SET injected_memory_ids = ?, session_reset = ? WHERE id = ?`,
+		strings.Join(memoryIDs, ","), reset, runID)
+	return err
+}
+
+// LastCompletedRun returns the most recent completed run for (channelID, agent), if any.
+func (s *Store) LastCompletedRun(channelID int64, agent string) (Run, bool, error) {
+	var r Run
+	var reset int
+	err := s.db.QueryRow(`
+		SELECT r.id, r.channel_id, COALESCE(c.name, ''), r.agent, r.trigger_msg_id, r.hop,
+		       r.status, r.summary, r.error, r.started_at, r.finished_at,
+		       r.input_tokens, r.cached_tokens, r.output_tokens,
+		       r.injected_memory_ids, r.session_reset
+		FROM agent_runs r
+		LEFT JOIN channels c ON c.id = r.channel_id
+		WHERE r.channel_id = ? AND r.agent = ? AND r.status = 'done'
+		ORDER BY r.id DESC
+		LIMIT 1
+	`, channelID, agent).Scan(
+		&r.ID, &r.ChannelID, &r.ChannelName, &r.Agent, &r.TriggerMsgID, &r.Hop,
+		&r.Status, &r.Summary, &r.Error, &r.StartedAt, &r.FinishedAt,
+		&r.InputTokens, &r.CachedTokens, &r.OutputTokens,
+		&r.InjectedMemoryIDs, &reset,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, false, nil
+	}
+	r.SessionReset = reset != 0
+	return r, err == nil, err
 }
 
 func (s *Store) RelayedRunsSinceHuman(channelID int64) (int, error) {
@@ -485,7 +670,8 @@ func (s *Store) RecentRuns(limit int) ([]Run, error) {
 	rows, err := s.db.Query(`
 		SELECT r.id, r.channel_id, COALESCE(c.name, ''), r.agent, r.trigger_msg_id, r.hop,
 		       r.status, r.summary, r.error, r.started_at, r.finished_at,
-		       r.input_tokens, r.cached_tokens, r.output_tokens
+		       r.input_tokens, r.cached_tokens, r.output_tokens,
+		       r.injected_memory_ids, r.session_reset
 		FROM agent_runs r
 		LEFT JOIN channels c ON c.id = r.channel_id
 		ORDER BY r.id DESC
@@ -499,13 +685,16 @@ func (s *Store) RecentRuns(limit int) ([]Run, error) {
 	var out []Run
 	for rows.Next() {
 		var r Run
+		var reset int
 		if err := rows.Scan(
 			&r.ID, &r.ChannelID, &r.ChannelName, &r.Agent, &r.TriggerMsgID, &r.Hop,
 			&r.Status, &r.Summary, &r.Error, &r.StartedAt, &r.FinishedAt,
 			&r.InputTokens, &r.CachedTokens, &r.OutputTokens,
+			&r.InjectedMemoryIDs, &reset,
 		); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
 		}
+		r.SessionReset = reset != 0
 		out = append(out, r)
 	}
 	return out, rows.Err()

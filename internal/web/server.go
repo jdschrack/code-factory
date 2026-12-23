@@ -274,6 +274,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/issues/{key}/comments", s.handleIssueComment)
 	mux.HandleFunc("POST /api/issues", s.handleCreateIssue)
 	mux.HandleFunc("PATCH /api/issues/{key}", s.handleUpdateIssue)
+	mux.HandleFunc("GET /api/memory", s.handleListMemory)
+	mux.HandleFunc("POST /api/memory", s.handleCreateMemory)
+	mux.HandleFunc("POST /api/memory/rebuild", s.handleMemoryRebuild)
+	mux.HandleFunc("GET /api/memory/{id}", s.handleGetMemory)
+	mux.HandleFunc("POST /api/memory/{id}/lifecycle", s.handleMemoryLifecycle)
+	mux.HandleFunc("POST /api/memory/{id}/supersede", s.handleMemorySupersede)
 	mux.HandleFunc("GET /api/agents", s.handleAgents)
 	mux.HandleFunc("POST /api/agents/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/agents/{id}/model", s.handleModel)
@@ -770,6 +776,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	for _, ch := range baseline {
 		last[ch.ID] = ch
 	}
+	lastMemEvent, _ := s.st.LatestMemoryEventID()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	send := func(ev agents.Event) {
@@ -819,6 +826,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				send(agents.Event{Kind: agents.EventChannelsChanged})
 			}
 			last = cur
+			if latestMem, err := s.st.LatestMemoryEventID(); err == nil && latestMem > lastMemEvent {
+				lastMemEvent = latestMem
+				send(agents.Event{Kind: agents.EventMemoryChanged})
+			}
 		}
 	}
 }

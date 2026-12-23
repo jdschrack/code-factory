@@ -22,6 +22,7 @@
     <a id="tabbtn-agents" href="#agents"><kbd>3</kbd><span>Agents</span><b id="count-agents" class="count"></b></a>
     <a id="tabbtn-runs" href="#runs"><kbd>4</kbd><span>Runs</span><b id="count-runs" class="count"></b></a>
     <a id="tabbtn-changes" href="#changes"><kbd>5</kbd><span>Changes</span><b id="count-changes" class="count"></b></a>
+    <a id="tabbtn-memory" href="#memory"><kbd>6</kbd><span>Memory</span><b id="count-memory" class="count"></b></a>
   </nav>
   <div class="rail-foot">
     <span id="conn" class="conn" role="status">Connecting</span>
@@ -119,6 +120,43 @@
         <div id="diff" class="diff" tabindex="0" aria-label="Side-by-side diff against main"></div>
       </div>
     </section>
+
+    <section id="tab-memory" aria-labelledby="tabbtn-memory" hidden>
+      <div class="screen-head">
+        <h2 class="title">Memory</h2>
+        <div class="row mem-filters">
+          <input id="mem-search" type="search" class="input mem-search" placeholder="Search memories…" aria-label="Search memories">
+          <select id="mem-scope" class="select" aria-label="Filter by scope"><option value="">All scopes</option></select>
+          <select id="mem-kind" class="select" aria-label="Filter by kind">
+            <option value="">All kinds</option>
+            <option value="reuse">reuse</option>
+            <option value="ruling">ruling</option>
+            <option value="pitfall">pitfall</option>
+            <option value="decision">decision</option>
+          </select>
+          <label class="row mem-check"><input id="mem-history" type="checkbox"><span class="caption">History</span></label>
+        </div>
+        <span class="spacer"></span>
+        <button id="rebuild-memory" type="button" class="btn btn--quiet btn--sm">Rebuild index</button>
+        <button id="new-memory" type="button" class="btn btn--sm">New memory</button>
+      </div>
+      <div class="table-scroll" tabindex="0" aria-label="Canonical memories">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Kind</th>
+              <th>Scope</th>
+              <th>Status</th>
+              <th class="num">Used</th>
+              <th>Summary</th>
+              <th>Source</th>
+            </tr>
+          </thead>
+          <tbody id="memory-rows"></tbody>
+        </table>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -149,7 +187,7 @@
     <h3>Keys</h3>
     <ul>
       <li><code>Enter</code> send, <code>Shift+Enter</code> new line</li>
-      <li><code>Alt+1</code> Chat, <code>Alt+2</code> Board, <code>Alt+3</code> Agents, <code>Alt+4</code> Runs, <code>Alt+5</code> Changes</li>
+      <li><code>Alt+1</code> Chat, <code>Alt+2</code> Board, <code>Alt+3</code> Agents, <code>Alt+4</code> Runs, <code>Alt+5</code> Changes, <code>Alt+6</code> Memory</li>
       <li><code>Left</code> and <code>Right</code> move between agent tabs</li>
       <li><code>J</code> and <code>K</code> open the next and previous changed file</li>
     </ul>

@@ -262,7 +262,7 @@ The console listens on loopback only. Two ways to reach it from elsewhere:
 
 ## 9. The web console
 
-The left rail switches screens and shows live counts. `Alt+1` to `Alt+5` do the same.
+The left rail switches screens and shows live counts. `Alt+1` to `Alt+6` do the same.
 
 ### The line
 
@@ -336,6 +336,22 @@ On a phone each run is a card. The filters are above the cards; sorting is deskt
 
 Every file that differs from `main` in each worktree, with a side-by-side diff. The factory root
 itself is not listed. `J` and `K` move to the next and previous file.
+
+### Memory
+
+Cross-story canonical memories (`reuse`, `ruling`, `pitfall`, `decision`) backed by SQLite FTS5
+with causal provenance links back to the source chat channel and message.
+
+- Search, filter by scope or kind, or toggle **History** to inspect superseded and archived entries.
+- Select any entry to inspect its full Markdown body, version history, and provenance, or to
+  **Reinforce**, **Supersede**, **Archive**, or **Quarantine** it.
+- **Rebuild index** reconstructs the derived FTS5 projection from canonical rows.
+- **Cold/reset briefs & cache-aware resets:** On fresh sessions—or automatically when an idle
+  session's prompt cache has expired (`cache_ttl_seconds`, default 300s) and its last turn
+  exceeded `reset_input_tokens` (default 40,000)—the coordinator injects a bounded canonical brief
+  (`work_state` + top scoped memory pointers) instead of paying cold-cache input tokens on an
+  oversized transcript. Warm sessions receive cross-channel memory deltas appended at the tail so
+  cached prefixes stay intact.
 
 ## 10. Issues
 
@@ -429,6 +445,7 @@ non-zero if any gate fails.
 | `factory check-config` | Check role guides, agent CLIs and repository paths. |
 | `factory serve [--addr] [--lan] [--open] [--unsafe-host] [--db]` | Run the coordinator and console, or print the URL of the one running. |
 | `factory issue <list\|show\|create\|comment\|move\|set\|link\|rank\|help>` | Work with issues. |
+| `factory memory <query\|show\|record\|supersede\|lifecycle\|state\|rebuild\|export\|import\|help>` | Query, record, supersede, and manage canonical cross-story memories and channel work state. |
 | `factory up <branch>` | Create the worktrees for a branch. |
 | `factory down <branch> [--force]` | Remove them. |
 | `factory gates <branch>` | Run each changed worktree's gates. |
@@ -444,7 +461,8 @@ non-zero if any gate fails.
 | `FACTORY_SANDBOX=1` | Declares that this machine is a sandbox, so `serve` may start. |
 | `FACTORY_ROOT` | The factory root, when you run `factory` from outside it. |
 | `FACTORY_<ID>_BIN` | Run agent `<ID>` through a different executable, for example `FACTORY_BUILDER_BIN=/opt/claude/bin/claude`. |
-| `FACTORY_AGENT` | Set by the coordinator when it starts an agent, so `factory issue` knows who is calling. Do not set it yourself. |
+| `FACTORY_AGENT` | Set by the coordinator when it starts an agent, so `factory issue` and `factory memory` know who is calling. Do not set it yourself. |
+| `FACTORY_CHANNEL`, `FACTORY_RUN_ID` | Set by the coordinator during agent turns so `factory memory` records channel and run provenance automatically. |
 
 ## 15. Where state lives
 
@@ -452,7 +470,7 @@ Everything the factory writes is in `.factory/` beside `factory.json`:
 
 | Path | Holds |
 |---|---|
-| `factory.db` | Channels, messages, runs, sessions, issues, comments and links (SQLite). |
+| `factory.db` | Channels, messages, runs, sessions, issues, comments, links, canonical memories, work states, and FTS5 index (SQLite). |
 | `gates/` | Stored gate results. |
 | `web.log` | The console server's log. |
 | `codex-home/` | A copy of your Codex configuration without its hooks, used for `codex` agents. |

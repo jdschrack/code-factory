@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,16 +80,26 @@ type wakeTask struct {
 	Hop          int
 }
 
-type agentWorkerState struct {
-	mu          sync.Mutex
-	state       RunState
+// lane is one agent's work in one channel: its own queue and worker, so channels never wait on each other.
+type lane struct {
+	agent   AgentID
+	channel int64
+}
+
+type activeRun struct {
 	channelName string
 	action      string
-	sessionID   string
 	startedAt   time.Time
-	lastError   string
-	activities  []ActivityEntry
 	cancel      context.CancelFunc
+}
+
+type agentWorkerState struct {
+	mu         sync.Mutex
+	runs       map[int64]*activeRun
+	failed     bool
+	sessionID  string
+	lastError  string
+	activities []ActivityEntry
 }
 
 const maxActivityEntries = 200
@@ -102,7 +114,7 @@ const (
 // shortcut: a fixed wait, not a reset-on-new-message debounce; upgrade if hand-offs to one agent often land further apart than this.
 var relaySettle = 5 * time.Second
 
-// Manager coordinates one FIFO worker goroutine per agent and auto-relay.
+// Manager coordinates one FIFO worker goroutine per agent and channel, and auto-relay.
 type Manager struct {
 	store       *store.Store
 	factoryRoot string
@@ -111,7 +123,8 @@ type Manager struct {
 	rootCancel context.CancelFunc
 	wg         sync.WaitGroup
 
-	queues  map[AgentID]chan wakeTask
+	laneMu  sync.Mutex
+	queues  map[lane]chan wakeTask
 	workers map[AgentID]*agentWorkerState
 
 	cfgMu        sync.RWMutex
@@ -129,7 +142,7 @@ type Manager struct {
 	nextSub uint64
 }
 
-// NewManager constructs and starts the background worker pool, one worker per agent in AllAgents.
+// NewManager constructs the manager; a worker starts the first time an agent is woken in a channel.
 func NewManager(st *store.Store, factoryRoot string) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
@@ -137,7 +150,7 @@ func NewManager(st *store.Store, factoryRoot string) *Manager {
 		factoryRoot:  factoryRoot,
 		rootCtx:      ctx,
 		rootCancel:   cancel,
-		queues:       make(map[AgentID]chan wakeTask, len(AllAgents)),
+		queues:       map[lane]chan wakeTask{},
 		workers:      make(map[AgentID]*agentWorkerState, len(AllAgents)),
 		relayEnabled: true,
 		maxHops:      DefaultMaxHops,
@@ -162,12 +175,7 @@ func NewManager(st *store.Store, factoryRoot string) *Manager {
 		}
 	}
 	for _, id := range AllAgents {
-		m.queues[id] = make(chan wakeTask, 32)
-		m.workers[id] = &agentWorkerState{state: StateIdle}
-	}
-	for _, id := range AllAgents {
-		m.wg.Add(1)
-		go m.runWorker(id)
+		m.workers[id] = &agentWorkerState{runs: map[int64]*activeRun{}}
 	}
 	return m
 }
@@ -267,40 +275,99 @@ func fallbackList(choices []string) string {
 	return strings.Join(choices, ", ")
 }
 
-// Snapshot returns a copy of the current runtime snapshot for an agent.
+// queue returns the lane's queue, starting its worker on first use.
+// shortcut: a lane's goroutine lives until shutdown, one per agent and channel ever woken; reap idle lanes if channels reach the thousands.
+func (m *Manager) queue(l lane) chan wakeTask {
+	m.laneMu.Lock()
+	defer m.laneMu.Unlock()
+	q, ok := m.queues[l]
+	if !ok {
+		q = make(chan wakeTask, 32)
+		m.queues[l] = q
+		if m.rootCtx.Err() == nil {
+			m.wg.Add(1)
+			go m.runWorker(l, q)
+		}
+	}
+	return q
+}
+
+// queued counts, and with drop discards, the wakes waiting in matching lanes.
+func (m *Manager) queued(match func(lane) bool, drop bool) int {
+	m.laneMu.Lock()
+	defer m.laneMu.Unlock()
+	n := 0
+	for l, q := range m.queues {
+		if !match(l) {
+			continue
+		}
+		n += len(q)
+		for drop && len(q) > 0 {
+			select {
+			case <-q:
+			default:
+			}
+		}
+	}
+	return n
+}
+
+// Snapshot returns a copy of the current runtime snapshot for an agent, across every channel it is working in.
 func (m *Manager) Snapshot(id AgentID) Snapshot {
 	model := m.Model(id)
+	queueLen := m.queued(func(l lane) bool { return l.agent == id }, false)
 	w := m.workers[id]
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	acts := make([]ActivityEntry, len(w.activities))
-	copy(acts, w.activities)
-	return Snapshot{
-		Agent:         id,
-		State:         w.state,
-		ChannelName:   w.channelName,
-		CurrentAction: w.action,
-		QueueLen:      len(m.queues[id]),
-		SessionID:     w.sessionID,
-		StartedAt:     w.startedAt,
-		LastError:     w.lastError,
-		Model:         model,
-		Activities:    acts,
+	snap := Snapshot{
+		Agent:      id,
+		State:      StateIdle,
+		QueueLen:   queueLen,
+		SessionID:  w.sessionID,
+		LastError:  w.lastError,
+		Model:      model,
+		Activities: slices.Clone(w.activities),
 	}
+	if w.failed {
+		snap.State = StateError
+	}
+	var names, actions []string
+	for _, channelID := range slices.Sorted(maps.Keys(w.runs)) {
+		r := w.runs[channelID]
+		snap.State = StateRunning
+		if snap.StartedAt.IsZero() || r.startedAt.Before(snap.StartedAt) {
+			snap.StartedAt = r.startedAt
+		}
+		names = append(names, r.channelName)
+		actions = append(actions, r.action)
+	}
+	snap.ChannelName = strings.Join(names, ", #")
+	snap.CurrentAction = strings.Join(actions, " · ")
+	return snap
 }
 
-// AnyRunning reports whether any agent worker is currently executing a subprocess.
+// AnyRunning reports whether any agent is currently in a turn.
 func (m *Manager) AnyRunning() bool {
+	return m.running(0)
+}
+
+func (m *Manager) running(channelID int64) bool {
 	for _, id := range AllAgents {
 		w := m.workers[id]
 		w.mu.Lock()
-		running := w.state == StateRunning
+		_, in := w.runs[channelID]
+		busy := in || (channelID == 0 && len(w.runs) > 0)
 		w.mu.Unlock()
-		if running {
+		if busy {
 			return true
 		}
 	}
 	return false
+}
+
+// Busy reports whether any agent is in a turn or queued in this channel.
+func (m *Manager) Busy(channelID int64) bool {
+	return m.running(channelID) || m.queued(func(l lane) bool { return l.channel == channelID }, false) > 0
 }
 
 // EnqueueHumanMessage persists a human message and wakes any @mentioned agents.
@@ -323,7 +390,7 @@ func (m *Manager) EnqueueHumanMessage(channelID int64, body string) (store.Messa
 
 func (m *Manager) enqueue(agent AgentID, task wakeTask) {
 	select {
-	case m.queues[agent] <- task:
+	case m.queue(lane{agent, task.ChannelID}) <- task:
 	default:
 		w := m.workers[agent]
 		w.mu.Lock()
@@ -336,32 +403,28 @@ func (m *Manager) enqueue(agent AgentID, task wakeTask) {
 	m.emit(Event{Kind: EventSnapshot, Agent: agent, ChannelID: task.ChannelID})
 }
 
-// Cancel drops an agent's queued wakes and stops its active turn; false if it had neither.
-func (m *Manager) Cancel(agent AgentID) bool {
-	stopped := false
-	for len(m.queues[agent]) > 0 {
-		select {
-		case <-m.queues[agent]:
-			stopped = true
-		default:
-		}
-	}
+// Cancel drops an agent's queued wakes and stops its active turns in one channel, or in every channel when channelID is 0; false if it had neither.
+func (m *Manager) Cancel(agent AgentID, channelID int64) bool {
+	stopped := m.queued(func(l lane) bool {
+		return l.agent == agent && (channelID == 0 || l.channel == channelID)
+	}, true) > 0
 	w := m.workers[agent]
 	w.mu.Lock()
-	cancel := w.cancel
-	w.mu.Unlock()
-	if cancel != nil {
-		cancel()
-		stopped = true
+	defer w.mu.Unlock()
+	for id, r := range w.runs {
+		if channelID == 0 || id == channelID {
+			r.cancel()
+			stopped = true
+		}
 	}
 	return stopped
 }
 
-// CancelAll cancels every agent and returns how many had work to stop.
-func (m *Manager) CancelAll() int {
+// CancelAll cancels every agent in one channel, or everywhere when channelID is 0, and returns how many had work to stop.
+func (m *Manager) CancelAll(channelID int64) int {
 	stopped := 0
 	for _, id := range AllAgents {
-		if m.Cancel(id) {
+		if m.Cancel(id, channelID) {
 			stopped++
 		}
 	}
@@ -370,7 +433,9 @@ func (m *Manager) CancelAll() int {
 
 // Shutdown cancels all active runs and waits for worker goroutines to exit.
 func (m *Manager) Shutdown() {
+	m.laneMu.Lock()
 	m.rootCancel()
+	m.laneMu.Unlock()
 	m.wg.Wait()
 }
 
@@ -389,40 +454,46 @@ func (w *agentWorkerState) appendActivityLocked(channelName, text string) {
 	}
 }
 
-func (m *Manager) runWorker(id AgentID) {
+func (m *Manager) runWorker(l lane, q chan wakeTask) {
 	defer m.wg.Done()
-	q := m.queues[id]
+	id := l.agent
 	for {
 		select {
 		case <-m.rootCtx.Done():
 			return
 		case task := <-q:
-			if task.Hop == 0 || m.settle(id) {
+			if task.Hop == 0 || m.settle(l) {
 				m.executeTask(id, task)
 			}
 		}
 	}
 }
 
-func (m *Manager) settle(id AgentID) bool {
+func (m *Manager) settle(l lane) bool {
 	ctx, cancel := context.WithTimeout(m.rootCtx, relaySettle)
 	defer cancel()
-	w := m.workers[id]
+	w := m.workers[l.agent]
 	w.mu.Lock()
-	w.state = StateRunning
-	w.action = "waiting for hand-offs to settle"
-	w.startedAt = time.Now()
-	w.cancel = cancel
+	w.runs[l.channel] = &activeRun{action: "waiting for hand-offs to settle", startedAt: time.Now(), cancel: cancel}
 	w.mu.Unlock()
-	m.emit(Event{Kind: EventSnapshot, Agent: id})
+	m.emit(Event{Kind: EventSnapshot, Agent: l.agent})
 	<-ctx.Done()
 	w.mu.Lock()
-	w.state = StateIdle
-	w.action = "idle"
-	w.cancel = nil
+	delete(w.runs, l.channel)
 	w.mu.Unlock()
-	m.emit(Event{Kind: EventSnapshot, Agent: id})
+	m.emit(Event{Kind: EventSnapshot, Agent: l.agent})
 	return errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
+var issueChannel = regexp.MustCompile(`^([a-z0-9]+-\d+)(-|$)`)
+
+// issueKey names the issue a channel was opened for: such a channel's name begins with the key.
+func issueKey(channelName string) string {
+	m := issueChannel.FindStringSubmatch(channelName)
+	if m == nil || !strings.HasPrefix(m[1], strings.ToLower(IssueKey)+"-") {
+		return ""
+	}
+	return strings.ToUpper(m[1])
 }
 
 func (m *Manager) executeTask(id AgentID, task wakeTask) {
@@ -434,10 +505,15 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	if err == nil {
 		chName = ch.Name
 	}
+	// A channel is usually opened before its issue has a branch, so it follows the issue until it has one.
+	if issue, err := m.store.GetIssue(issueKey(ch.Name)); err == nil && ch.Branch == "" && issue.Branch != "" && m.store.SetChannelBranch(ch.ID, issue.Branch) == nil {
+		ch.Branch = issue.Branch
+		m.emit(Event{Kind: EventChannelsChanged, ChannelID: ch.ID})
+	}
 
 	sess, err := m.store.GetSession(task.ChannelID, string(id))
 	if err != nil {
-		m.recordWorkerError(id, chName, "", fmt.Sprintf("load session: %v", err))
+		m.recordWorkerError(id, task.ChannelID, chName, "", fmt.Sprintf("load session: %v", err))
 		return
 	}
 
@@ -448,7 +524,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 		delta, err = m.store.ListMessages(task.ChannelID, 30)
 	}
 	if err != nil {
-		m.recordWorkerError(id, chName, sess.SessionID, fmt.Sprintf("load messages: %v", err))
+		m.recordWorkerError(id, task.ChannelID, chName, sess.SessionID, fmt.Sprintf("load messages: %v", err))
 		return
 	}
 	// The watermark only moves to what this turn was shown, so messages posted mid-run arrive next wake.
@@ -471,7 +547,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 
 	runID, err := m.store.CreateRun(task.ChannelID, string(id), task.TriggerMsgID, task.Hop)
 	if err != nil {
-		m.recordWorkerError(id, chName, sess.SessionID, fmt.Sprintf("create run: %v", err))
+		m.recordWorkerError(id, task.ChannelID, chName, sess.SessionID, fmt.Sprintf("create run: %v", err))
 		return
 	}
 
@@ -479,13 +555,10 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	defer cancel()
 
 	w.mu.Lock()
-	w.state = StateRunning
-	w.channelName = chName
-	w.action = "starting turn..."
+	w.runs[task.ChannelID] = &activeRun{channelName: chName, action: "starting turn...", startedAt: time.Now(), cancel: cancel}
+	w.failed = false
 	w.sessionID = sess.SessionID
-	w.startedAt = time.Now()
 	w.lastError = ""
-	w.cancel = cancel
 	w.appendActivityLocked(chName, fmt.Sprintf("woke in #%s (hop %d)", chName, task.Hop))
 	w.mu.Unlock()
 	m.emit(Event{Kind: EventSnapshot, Agent: id, ChannelID: task.ChannelID})
@@ -499,7 +572,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	m.rulesMu.Unlock()
 
 	prompt := m.buildPrompt(meta, ch, rules, task.TriggerMsgID, delta)
-	reply, newSessionID, tokens, runErr := m.invokeCLI(ctx, id, ch.Name, ch.Branch, sess.SessionID, prompt)
+	reply, newSessionID, tokens, runErr := m.invokeCLI(ctx, id, task.ChannelID, ch.Name, ch.Branch, sess.SessionID, prompt)
 	_ = m.store.SetRunTokens(runID, tokens.input, tokens.cached, tokens.output)
 
 	if runErr != nil {
@@ -508,7 +581,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 			status = "killed"
 		}
 		_ = m.store.UpdateRun(runID, status, "", runErr.Error())
-		m.recordWorkerError(id, chName, newSessionID, runErr.Error())
+		m.recordWorkerError(id, task.ChannelID, chName, newSessionID, runErr.Error())
 		_, _ = m.store.PostMessage(
 			task.ChannelID,
 			"SYSTEM",
@@ -526,7 +599,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	posted, err := m.store.PostMessage(task.ChannelID, meta.Display, reply, task.Hop, runID)
 	if err != nil {
 		_ = m.store.UpdateRun(runID, "failed", "", err.Error())
-		m.recordWorkerError(id, chName, newSessionID, err.Error())
+		m.recordWorkerError(id, task.ChannelID, chName, newSessionID, err.Error())
 		return
 	}
 	if newSessionID == "" {
@@ -539,9 +612,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	m.rulesMu.Unlock()
 
 	w.mu.Lock()
-	w.state = StateIdle
-	w.action = "idle"
-	w.cancel = nil
+	delete(w.runs, task.ChannelID)
 	w.sessionID = newSessionID
 	w.lastError = ""
 	w.appendActivityLocked(chName, "completed turn")
@@ -582,12 +653,11 @@ func endsWithoutNextStep(reply string) bool {
 	return !strings.Contains(reply, "?") && !strings.Contains(strings.ToLower(reply), strings.ToLower(Sponsor))
 }
 
-func (m *Manager) recordWorkerError(id AgentID, chName, sessionID, errText string) {
+func (m *Manager) recordWorkerError(id AgentID, channelID int64, chName, sessionID, errText string) {
 	w := m.workers[id]
 	w.mu.Lock()
-	w.state = StateError
-	w.action = "error"
-	w.cancel = nil
+	delete(w.runs, channelID)
+	w.failed = true
 	if sessionID != "" {
 		w.sessionID = sessionID
 	}
@@ -741,6 +811,9 @@ func (m *Manager) buildPrompt(meta AgentMeta, ch store.Channel, rules string, tr
 	} else {
 		b.WriteString("Bound branch: none (working from the factory root).\n")
 	}
+	if key := issueKey(ch.Name); key != "" {
+		fmt.Fprintf(&b, "Issue: %s. Its description is the spec for this channel: read it with `factory issue show %s` before you act.\n", key, key)
+	}
 	b.WriteString(rules)
 	if meta.SeesChanges {
 		if changes := changeSummary(m.factoryRoot, ch.Branch); changes != "" {
@@ -831,7 +904,7 @@ func buildCLIArgs(cli string, addDirs []string, sessionID, codexOutFile, model, 
 
 type tokenUsage struct{ input, cached, output int64 }
 
-func (m *Manager) invokeCLI(ctx context.Context, id AgentID, chName, branch, sessionID, prompt string) (string, string, tokenUsage, error) {
+func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID int64, chName, branch, sessionID, prompt string) (string, string, tokenUsage, error) {
 	meta := Registry[id]
 	bin := meta.Binary()
 	addDirs := m.addDirs(branch)
@@ -895,7 +968,7 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, chName, branch, ses
 		defer scanWG.Done()
 		scanStream(stdout, func(line string) {
 			action, note := parsed.consume(meta.CLI, line)
-			m.recordActivity(id, chName, action, note)
+			m.recordActivity(id, channelID, chName, action, note)
 		})
 	}()
 	go func() {
@@ -904,7 +977,7 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, chName, branch, ses
 			if len(stderrLines) < 25 {
 				stderrLines = append(stderrLines, line)
 			}
-			m.recordActivity(id, chName, "", "stderr: "+line)
+			m.recordActivity(id, channelID, chName, "", "stderr: "+line)
 		})
 	}()
 
@@ -934,14 +1007,14 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, chName, branch, ses
 	return reply, parsed.sessionID, parsed.tokens, nil
 }
 
-func (m *Manager) recordActivity(id AgentID, chName, action, note string) {
+func (m *Manager) recordActivity(id AgentID, channelID int64, chName, action, note string) {
 	if action == "" && note == "" {
 		return
 	}
 	w := m.workers[id]
 	w.mu.Lock()
-	if action != "" {
-		w.action = truncateLine(action, 60)
+	if r := w.runs[channelID]; r != nil && action != "" {
+		r.action = truncateLine(action, 60)
 	}
 	if note != "" {
 		w.appendActivityLocked(chName, note)

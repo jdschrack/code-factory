@@ -680,9 +680,9 @@ func (s *Server) handleAgents(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	target := r.PathValue("id")
 	if target == "all" {
-		writeJSON(w, http.StatusOK, map[string]any{"canceled": s.mgr.CancelAll()})
+		writeJSON(w, http.StatusOK, map[string]any{"canceled": s.mgr.CancelAll(0)})
 	} else if id, ok := agents.ParseAgentID(target); ok {
-		writeJSON(w, http.StatusOK, map[string]any{"canceled": s.mgr.Cancel(id)})
+		writeJSON(w, http.StatusOK, map[string]any{"canceled": s.mgr.Cancel(id, 0)})
 	} else {
 		writeErr(w, http.StatusNotFound, commands.ErrUnknownAgent.Error())
 		return

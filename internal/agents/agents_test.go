@@ -73,7 +73,7 @@ esac
 
 	handOff("REVIEWER", "another finding @claude")
 	time.Sleep(relaySettle / 4)
-	if !mgr.Cancel(AgentID("claude")) {
+	if !mgr.Cancel(AgentID("claude"), 0) {
 		t.Fatal("Cancel found nothing to stop while the wake was settling")
 	}
 	time.Sleep(2 * relaySettle)
@@ -554,5 +554,118 @@ func TestUseRejectsBadConfig(t *testing.T) {
 	}
 	if _, ok := ParseAgentID("@Antigravity"); !ok {
 		t.Fatal("a rejected config replaced the roster")
+	}
+}
+
+func TestChannelsDoNotWaitOnEachOther(t *testing.T) {
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-agent.sh")
+	script := `#!/bin/sh
+case "$*" in
+  *"slow work"*) sleep 30 ;;
+esac
+printf '{"type":"result","result":"done"}\n'
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTORY_CLAUDE_BIN", mockBin)
+
+	st, err := store.Open(filepath.Join(tmp, "factory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr := NewManager(st, tmp)
+	defer mgr.Shutdown()
+	slow, err := st.EnsureChannel("slow", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quick, err := st.EnsureChannel("quick", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude := AgentID("claude")
+
+	if _, _, err := mgr.EnqueueHumanMessage(slow.ID, "@claude slow work"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !mgr.Busy(slow.ID) && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, _, err := mgr.EnqueueHumanMessage(quick.ID, "@claude hello"); err != nil {
+		t.Fatal(err)
+	}
+	replied := func() bool {
+		msgs, _ := st.ListMessages(quick.ID, 10)
+		return len(msgs) == 2 && msgs[1].Sender == "CLAUDE"
+	}
+	for deadline := time.Now().Add(5 * time.Second); !(replied() && !mgr.Busy(quick.ID)) && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !replied() {
+		t.Fatal("the quick channel waited on the turn running in the slow channel")
+	}
+	if !mgr.Busy(slow.ID) || mgr.Busy(quick.ID) {
+		t.Fatalf("Busy(slow) = %v, Busy(quick) = %v; want true, false", mgr.Busy(slow.ID), mgr.Busy(quick.ID))
+	}
+	if mgr.Cancel(claude, quick.ID) {
+		t.Fatal("canceling in the quick channel stopped work in another channel")
+	}
+	if snap := mgr.Snapshot(claude); snap.State != StateRunning || snap.ChannelName != "slow" {
+		t.Fatalf("snapshot = %s in %q, want running in slow", snap.State, snap.ChannelName)
+	}
+	if !mgr.Cancel(claude, slow.ID) {
+		t.Fatal("Cancel found nothing to stop in the slow channel")
+	}
+}
+
+func TestIssueChannelFollowsItsIssue(t *testing.T) {
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-agent.sh")
+	if err := os.WriteFile(mockBin, []byte("#!/bin/sh\nprintf '{\"type\":\"result\",\"result\":\"done\"}\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTORY_CLAUDE_BIN", mockBin)
+	st, err := store.Open(filepath.Join(tmp, "factory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr := NewManager(st, tmp)
+	defer mgr.Shutdown()
+
+	issue, err := st.CreateIssue(IssueKey, store.Issue{Type: "story", Title: "Password reset", Status: Statuses[0]}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := st.EnsureChannel(issue.Channel, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateIssue(issue.Key, map[string]string{"branch": "feat/password-reset"}, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.EnqueueHumanMessage(ch.ID, "@claude start"); err != nil {
+		t.Fatal(err)
+	}
+	bound := func() string {
+		got, _ := st.GetChannel(ch.Name)
+		return got.Branch
+	}
+	for deadline := time.Now().Add(5 * time.Second); bound() == "" && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if bound() != "feat/password-reset" {
+		t.Fatalf("channel branch = %q, want the branch recorded on the issue after the channel was opened", bound())
+	}
+	if got := fullPrompt(AgentID("claude"), ch, nil); !strings.Contains(got, "Issue: "+issue.Key+".") {
+		t.Fatalf("prompt does not name the channel's issue:\n%s", got)
+	}
+	for _, name := range []string{"general", "other-12-thing", "release-notes"} {
+		if key := issueKey(name); key != "" {
+			t.Fatalf("issueKey(%q) = %q, want none", name, key)
+		}
 	}
 }

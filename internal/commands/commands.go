@@ -13,7 +13,7 @@ import (
 
 var (
 	ErrGeneralChannel = errors.New("#general cannot be closed")
-	ErrAgentsRunning  = errors.New("agents are running — /stop them before closing a channel")
+	ErrAgentsRunning  = errors.New("agents are working in this channel — /stop them before closing it")
 	ErrMaxHops        = fmt.Errorf("max_hops must be 0..%d", agents.MaxHopsLimit)
 	ErrUnknownAgent   = errors.New("no agent with that name; use a name from the Agents screen, or all")
 )
@@ -61,7 +61,7 @@ func Close(st *store.Store, mgr *agents.Manager, ch store.Channel) error {
 		return ErrGeneralChannel
 	}
 	// A wake still running or queued for this channel would lose its branch binding.
-	if mgr.AnyRunning() {
+	if mgr.Busy(ch.ID) {
 		return ErrAgentsRunning
 	}
 	if err := st.ArchiveChannel(ch.ID); err != nil {
@@ -183,16 +183,16 @@ func Execute(st *store.Store, mgr *agents.Manager, ch store.Channel, raw string)
 			target = strings.ToLower(args[0])
 		}
 		if target == "all" {
-			return Result{Message: fmt.Sprintf("Canceled %d active agent(s).", mgr.CancelAll())}
+			return Result{Message: fmt.Sprintf("Canceled %d active agent(s) in this channel.", mgr.CancelAll(ch.ID))}
 		}
 		id, ok := agents.ParseAgentID(target)
 		if !ok {
 			return fail("usage: /stop [agent|all]")
 		}
-		if mgr.Cancel(id) {
-			return Result{Message: fmt.Sprintf("Canceled @%s.", id)}
+		if mgr.Cancel(id, ch.ID) {
+			return Result{Message: fmt.Sprintf("Canceled @%s in this channel.", id)}
 		}
-		return Result{Message: fmt.Sprintf("@%s is idle.", id)}
+		return Result{Message: fmt.Sprintf("@%s is idle in this channel.", id)}
 
 	case "/close":
 		if err := Close(st, mgr, ch); err != nil {

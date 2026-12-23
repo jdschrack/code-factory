@@ -21,6 +21,22 @@ type Repo struct {
 	Gates string `json:"gates"`
 }
 
+type MemoryConfig struct {
+	CacheTTLSeconds  int `json:"cache_ttl_seconds"`
+	ResetInputTokens int `json:"reset_input_tokens"`
+	BriefMaxItems    int `json:"brief_max_items"`
+	BriefMaxChars    int `json:"brief_max_chars"`
+}
+
+func DefaultMemoryConfig() MemoryConfig {
+	return MemoryConfig{
+		CacheTTLSeconds:  300,
+		ResetInputTokens: 40000,
+		BriefMaxItems:    8,
+		BriefMaxChars:    4800,
+	}
+}
+
 type AgentSpec struct {
 	ID          string   `json:"id"`
 	CLI         string   `json:"cli"`
@@ -31,15 +47,17 @@ type AgentSpec struct {
 	Aliases     []string `json:"aliases"`
 	SeesChanges bool     `json:"sees_changes"`
 	Can         []string `json:"can"`
+	MemoryKinds []string `json:"memory_kinds"`
 }
 
 type Config struct {
-	Project  string      `json:"project"`
-	Sponsor  string      `json:"sponsor"`
-	IssueKey string      `json:"issue_key"`
-	Statuses []string    `json:"statuses"`
-	Repos    []Repo      `json:"repos"`
-	Agents   []AgentSpec `json:"agents"`
+	Project  string        `json:"project"`
+	Sponsor  string        `json:"sponsor"`
+	IssueKey string        `json:"issue_key"`
+	Statuses []string      `json:"statuses"`
+	Repos    []Repo        `json:"repos"`
+	Agents   []AgentSpec   `json:"agents"`
+	Memory   *MemoryConfig `json:"memory,omitempty"`
 }
 
 type AgentMeta struct {
@@ -52,6 +70,7 @@ type AgentMeta struct {
 	HandOff     string   `json:"-"`
 	SeesChanges bool     `json:"-"`
 	Can         []string `json:"-"`
+	MemoryKinds []string `json:"-"`
 }
 
 var (
@@ -60,6 +79,7 @@ var (
 	IssueKey  = "FAC"
 	Statuses  = []string{"Backlog", "To Do", "In Progress", "In Review", "Done"}
 	Repos     []Repo
+	Memory    = DefaultMemoryConfig()
 	AllAgents []AgentID
 	Registry  = map[AgentID]AgentMeta{}
 	Models    = map[AgentID][]string{}
@@ -109,7 +129,7 @@ func Use(cfg Config) error {
 			badge = "unsandboxed"
 		}
 		registry[id] = AgentMeta{ID: id, Display: strings.ToUpper(a.ID), Role: a.Role, PermBadge: badge, CLI: a.CLI,
-			Guide: a.Guide, HandOff: a.HandOff, SeesChanges: a.SeesChanges, Can: a.Can}
+			Guide: a.Guide, HandOff: a.HandOff, SeesChanges: a.SeesChanges, Can: a.Can, MemoryKinds: a.MemoryKinds}
 		models[id] = a.Models
 		order = append(order, id)
 	}
@@ -132,6 +152,22 @@ func Use(cfg Config) error {
 
 	AllAgents, Registry, Models, aliases, Repos = order, registry, models, names, cfg.Repos
 	Project, Sponsor, IssueKey = orDefault(cfg.Project, "Factory"), orDefault(cfg.Sponsor, "the sponsor"), orDefault(cfg.IssueKey, "FAC")
+	mem := DefaultMemoryConfig()
+	if cfg.Memory != nil {
+		if cfg.Memory.CacheTTLSeconds != 0 {
+			mem.CacheTTLSeconds = cfg.Memory.CacheTTLSeconds
+		}
+		if cfg.Memory.ResetInputTokens != 0 {
+			mem.ResetInputTokens = cfg.Memory.ResetInputTokens
+		}
+		if cfg.Memory.BriefMaxItems > 0 {
+			mem.BriefMaxItems = cfg.Memory.BriefMaxItems
+		}
+		if cfg.Memory.BriefMaxChars > 0 {
+			mem.BriefMaxChars = cfg.Memory.BriefMaxChars
+		}
+	}
+	Memory = mem
 	if len(cfg.Statuses) > 0 {
 		Statuses = cfg.Statuses
 	}
@@ -170,6 +206,50 @@ func (m AgentMeta) Binary() string {
 
 func (m AgentMeta) Allows(action string) bool {
 	return slices.Contains(m.Can, action) || slices.Contains(m.Can, "*")
+}
+
+// AllowsMemory checks an agent's governance rights over memory operations and scopes.
+func (m AgentMeta) AllowsMemory(action, scope, createdBy string) bool {
+	if m.Allows("*") || m.Allows("memory:*") {
+		return true
+	}
+	switch action {
+	case "query", "show", "reinforce", "state":
+		return true
+	case "record":
+		if m.Allows("memory:readonly") {
+			return false
+		}
+		if scope == "project" {
+			return m.Allows("memory:project") || m.Allows("create")
+		}
+		return true
+	case "supersede":
+		if m.Allows("memory:supersede") || m.Allows("create") || m.Allows("set") {
+			return true
+		}
+		return createdBy != "" && strings.EqualFold(createdBy, m.Display)
+	case "archive", "quarantine", "activate":
+		return m.Allows("memory:quarantine") || m.Allows("memory:lifecycle") || m.Allows("create")
+	default:
+		return m.Allows("memory:" + action)
+	}
+}
+
+// DefaultRoleMemoryKinds infers memory kind affinity when memory_kinds is unset in factory.json.
+func (m AgentMeta) DefaultRoleMemoryKinds() []string {
+	if len(m.MemoryKinds) > 0 {
+		return m.MemoryKinds
+	}
+	role := strings.ToLower(m.Role + " " + string(m.ID))
+	switch {
+	case strings.Contains(role, "review") || strings.Contains(role, "security") || strings.Contains(role, "qa") || strings.Contains(role, "sre"):
+		return []string{"ruling", "decision", "pitfall"}
+	case strings.Contains(role, "plan") || strings.Contains(role, "product") || strings.Contains(role, "arch"):
+		return []string{"decision", "ruling"}
+	default:
+		return []string{"reuse", "pitfall", "ruling"}
+	}
 }
 
 func ParseAgentID(raw string) (AgentID, bool) {

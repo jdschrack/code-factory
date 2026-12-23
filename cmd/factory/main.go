@@ -58,12 +58,14 @@ func run(args []string) error {
 		return runServe(rest, root, defaultDB)
 	case "issue":
 		return runIssue(rest, defaultDB, os.Stdout)
+	case "memory":
+		return runMemory(rest, defaultDB, os.Stdout)
 	case "up":
 		return runWorktree(upScript, rest, root, os.Stdout)
 	case "down":
 		return runWorktree(downScript, rest, root, os.Stdout)
 	case "gates":
-		return runGates(rest, root, os.Stdout)
+		return runGates(rest, root, defaultDB, os.Stdout)
 	case "check-config":
 		return agents.CheckConfig(root)
 	default:
@@ -88,6 +90,7 @@ Run it from a directory that holds factory.json (or any directory below it).
       Agents run without permission prompts, so it only starts inside a sandbox
       (FACTORY_SANDBOX=1, or a container) unless --unsafe-host is given.
   factory issue <list|show|create|comment|move|set|link|rank|help> ...
+  factory memory <query|show|record|supersede|lifecycle|state|rebuild|export|import|help> ...
   factory up <branch>
       Fast-forward each repository's main, then create ./worktrees/<branch>/<slot> for every repo.
   factory down <branch> [--force]

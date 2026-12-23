@@ -185,7 +185,7 @@ func TestGatesRunOncePerTreeState(t *testing.T) {
 	sh("commit", "-q", "--allow-empty", "-m", "base")
 	gates := func() (string, error) {
 		var out strings.Builder
-		err := runGates([]string{"feat"}, root, &out)
+		err := runGates([]string{"feat"}, root, "", &out)
 		return out.String(), err
 	}
 	if out, err := gates(); err != nil || !strings.Contains(out, "SKIP api: identical to main") {
@@ -211,7 +211,7 @@ func TestGatesRunOncePerTreeState(t *testing.T) {
 
 func runGatesErr(root, branch string) (string, error) {
 	var out strings.Builder
-	err := runGates([]string{branch}, root, &out)
+	err := runGates([]string{branch}, root, "", &out)
 	return out.String(), err
 }
 

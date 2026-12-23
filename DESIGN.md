@@ -73,7 +73,8 @@ desktop                                   phone
 - **Chat:** channel list, feed with numbered station marks, composer with mention chips.
 - **Board:** ruled columns in backlog order; drag a card to change its status.
 - **Agents:** one tab per agent: usage bars, state, live log.
-- **Runs:** totals in the header over a sticky-header table. Headings sort; the row under them filters.
+- **Runs:** totals in the header (including uncached tokens) over a sticky-header table with injected memory links. Headings sort; the row under them filters.
 - **Changes:** file tree beside a side-by-side diff.
+- **Memory:** searchable table of canonical event-derived memories with scope/kind filters, clickable provenance links back to chat, and reinforce/supersede/quarantine controls.
 
 Empty screens say what to do next and offer the control to do it.

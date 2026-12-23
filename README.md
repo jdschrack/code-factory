@@ -8,7 +8,7 @@ The repository is `code-factory` and the command is `factory`. One file, `factor
 
 ## Status
 
-Early. The coordinator, chat, hand-off relay, issue board, event-derived memory, gates and worktree commands work and are tested.
+Early. The coordinator, chat, hand-off relay, issue board, event-derived memory, Lit Design Studio (`factory design-mcp`), visual Config UI (with CLI binary discovery and custom CLIs), gates and worktree commands work and are tested.
 Not built yet: refusing a hand-off until gates pass, opening pull requests and cost per issue.
 
 The [user guide](docs/USER-GUIDE.md) covers setup, configuration and daily use.
@@ -33,10 +33,10 @@ so anyone who can read the traffic or the URL can start agents: use it only on a
 ```sh
 make install                 # puts `factory` on your PATH (needs Go and a C compiler for SQLite)
 mkdir my-factory && cd my-factory
-factory init                 # writes a starter factory.json; edit it
-factory check-config         # checks role guides, CLIs and repository paths
-factory serve --open         # coordinator + web UI on http://127.0.0.1:7420/
+factory serve --open         # coordinator + web UI on http://127.0.0.1:7420/ (configure in #config)
 ```
+
+You can manage agents, role instructions (`agents/<id>.md`), shared rules (`AGENTS.md`), coding-agent CLI binaries, repositories, and board columns directly in the **Config** screen (`Alt+8`), or run `factory init` and `factory check-config` from the terminal.
 
 Work on a story:
 
@@ -56,8 +56,9 @@ In the web UI, open the issue, choose "Open in Chat", and mention an agent with 
 | `project`, `sponsor` | Names used in prompts. The sponsor is the person agents stop and ask. |
 | `issue_key` | Prefix for issue keys, for example `EX` gives `EX-1`. |
 | `statuses` | Board columns in order. Default: Backlog, To Do, In Progress, In Review, Done. |
+| `clis[]` | Optional CLI binary definitions (`id`, `label`, `binary`, `protocol`: `claude`/`codex`/`agy`/`generic`, `args`, `prompt_via`, `models`) to override built-in binary paths or add custom coding-agent CLIs. |
 | `repos[]` | `slot` (worktree directory name), `path` (the primary checkout, relative to this file), `gates` (shell command run in the worktree). |
-| `agents[]` | `id` (the `@name`), `cli` (`claude`, `codex` or `agy`), `role`, `guide` (path to a role guide the agent must read), `models` (first is the default), `hand_off` (who acts next, in words), `aliases`, `sees_changes` (gets a diff summary each turn), `memory_kinds` (preferred memory kinds in briefs), `can` (issue and memory rights). |
+| `agents[]` | `id` (the `@name`), `cli` (`claude`, `codex`, `agy`, or any `clis[]` id), `binary` (optional per-agent path override), `role`, `guide` (path to a role guide the agent must read), `models` (first is the default), `hand_off` (who acts next, in words), `aliases`, `sees_changes` (gets a diff summary each turn), `memory_kinds` (preferred memory kinds in briefs), `can` (issue and memory rights). |
 | `memory` | Optional tuning for canonical briefs and cache-aware session resets (`cache_ttl_seconds`, `reset_input_tokens`, `brief_max_items`, `brief_max_chars`). |
 
 Issue and memory rights in `can`: `create`, `set`, `link`, `rank`, `move` (any status) or `move:<Status>`, `memory:project`, `memory:supersede`, `memory:quarantine`, `memory:*`, `memory:readonly`, and `*` for all.
@@ -73,7 +74,8 @@ the web log and the Codex home. Add `.factory/` and `worktrees/` to the project'
 ## Develop
 
 ```sh
-make test    # gofmt, go vet, go test -race
+make test          # studio unit tests, gofmt, go vet, go test -race
+make build-studio  # rebuild internal/web/static/studio.js from internal/web/studio/
 ```
 
 ## License

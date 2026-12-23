@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jdschrack/code-factory/internal/agents"
+	"github.com/jdschrack/code-factory/internal/design"
 	"github.com/jdschrack/code-factory/internal/store"
 	"github.com/jdschrack/code-factory/internal/web"
 )
@@ -44,9 +45,18 @@ func run(args []string) error {
 		return runRead(rest, defaultDB)
 	case "channels":
 		return runChannels(rest, defaultDB)
+	case "design-mcp":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return design.ServeMCP(ctx, design.NewStore(root), os.Stdin, os.Stdout)
 	}
 
 	cfg, err := agents.LoadConfig(root)
+	if err != nil && cmd == "serve" && errors.Is(err, os.ErrNotExist) {
+		// Allow starting the web console in a fresh directory so the user can configure everything in the UI.
+		_ = json.Unmarshal([]byte(starterConfig), &cfg)
+		err = nil
+	}
 	if err == nil {
 		err = agents.Use(cfg)
 	}
@@ -100,6 +110,8 @@ Run it from a directory that holds factory.json (or any directory below it).
   factory post [--channel general] [--as HUMAN] [--db <path>] <message...>
   factory read [--channel general] [--limit 50 | --id <message>] [--db <path>]
   factory channels [--db <path>]
+  factory design-mcp
+      Run the stdio JSON-RPC MCP server for the built-in Lit Design Studio.
   factory check-config
 
 The web UI binds loopback only. With --lan, --addr may be one LAN address: the page is then

@@ -1,12 +1,12 @@
 'use strict';
 
 const TOKEN = document.querySelector('meta[name=factory-token]').content;
-const TABS = ['chat', 'board', 'agents', 'runs', 'changes', 'memory'];
+const TABS = ['chat', 'board', 'agents', 'runs', 'changes', 'memory', 'design', 'config'];
 // An agent's place in the roster is its station on the line; its number and hue travel with its name.
 const stationIndex = name => S.agents.findIndex(a => a.meta.id === String(name).toLowerCase());
 const station = name => (stationIndex(name) < 0 ? null : String(stationIndex(name) % 6));
 const stationNo = i => String(i + 1).padStart(2, '0');
-const setCount = (tab, n) => { $('count-' + tab).textContent = n > 0 ? n : ''; };
+const setCount = (tab, n) => { $('count-' + tab).textContent = typeof n === 'string' ? n : n > 0 ? n : ''; };
 let MENTION = /(?!)/;
 const $ = id => document.getElementById(id);
 
@@ -177,6 +177,8 @@ function route() {
 // initial: history from before the page opened is not unread; a channel that appears later is.
 function setChannels(channels, initial) {
   S.channels = channels;
+  const studio = $('design-studio');
+  if (studio) studio.channels = channels;
   for (const c of channels) if (!(c.id in S.viewed)) S.viewed[c.id] = initial ? c.message_count : 0;
   if (!activeChannel()) {
     S.active = (channels.find(c => c.name === hashParts()[1]) || channels[0])?.id || 0;
@@ -1107,6 +1109,8 @@ function switchTab(tab) {
   if (tab === 'agents' && !S.usage) loadUsage();
   if (tab === 'changes') loadChanges().catch(fail);
   if (tab === 'memory') loadMemory();
+  if (tab === 'design') $('design-studio')?.refreshFromServer?.(false);
+  if (tab === 'config') window.FactoryConfig?.load?.(false);
 }
 
 function setConn(ok) {
@@ -1148,6 +1152,33 @@ function connect() {
   es.addEventListener('memory', () => {
     loadMemory();
   });
+  es.addEventListener('design', () => {
+    $('design-studio')?.refreshFromServer?.(true);
+  });
+  es.addEventListener('config', () => {
+    reloadBootstrap().catch(() => {});
+    window.FactoryConfig?.onConfigEvent?.();
+  });
+}
+
+async function reloadBootstrap() {
+  const b = await api('GET', '/api/bootstrap');
+  S.project = b.project;
+  $('wordmark').textContent = S.project;
+  $('wordmark').parentElement.style.setProperty('--chars', S.project.length);
+  document.title = `${S.project} factory`;
+  // Rebuild roster-dependent chrome cleanly so added/removed/reordered agents take effect immediately.
+  lineKey = '';
+  for (const k of Object.keys(panels)) delete panels[k];
+  S.usage = null;
+  setChannels(b.channels || [], false);
+  setAgents(b);
+  const studio = $('design-studio');
+  if (studio) {
+    studio.projectName = S.project;
+    studio.agents = S.agents;
+  }
+  loadBoard();
 }
 
 async function boot() {
@@ -1207,6 +1238,12 @@ async function boot() {
   $('mem-history').addEventListener('change', loadMemory);
   $('rebuild-memory').addEventListener('click', rebuildMemory);
   $('new-memory').addEventListener('click', newMemoryDialog);
+  const studio = $('design-studio');
+  if (studio) {
+    studio.addEventListener('studio-toast', e => toast(e.detail.message, e.detail.error));
+    studio.addEventListener('studio-docs-changed', e => setCount('design', e.detail.count || 0));
+  }
+  window.FactoryConfig?.setup?.({ api, h, $, toast, fail, setCount, reloadBootstrap });
 
   try {
     const b = await api('GET', '/api/bootstrap');
@@ -1216,9 +1253,15 @@ async function boot() {
     document.title = `${S.project} factory`;
     setChannels(b.channels || [], true);
     setAgents(b);
+    if (studio) {
+      studio.projectName = S.project;
+      studio.agents = S.agents;
+      studio.refreshFromServer?.(false);
+    }
     route();
     loadBoard();
     loadMemory();
+    window.FactoryConfig?.load?.(true);
   } catch (err) {
     fail(err);
   }

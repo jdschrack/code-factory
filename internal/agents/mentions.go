@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type AgentID string
@@ -40,57 +41,64 @@ func DefaultMemoryConfig() MemoryConfig {
 type AgentSpec struct {
 	ID          string   `json:"id"`
 	CLI         string   `json:"cli"`
+	Binary      string   `json:"binary,omitempty"`
 	Role        string   `json:"role"`
-	Guide       string   `json:"guide"`
-	Models      []string `json:"models"`
-	HandOff     string   `json:"hand_off"`
-	Aliases     []string `json:"aliases"`
-	SeesChanges bool     `json:"sees_changes"`
-	Can         []string `json:"can"`
-	MemoryKinds []string `json:"memory_kinds"`
+	Guide       string   `json:"guide,omitempty"`
+	Models      []string `json:"models,omitempty"`
+	HandOff     string   `json:"hand_off,omitempty"`
+	Aliases     []string `json:"aliases,omitempty"`
+	SeesChanges bool     `json:"sees_changes,omitempty"`
+	Can         []string `json:"can,omitempty"`
+	MemoryKinds []string `json:"memory_kinds,omitempty"`
 }
 
 type Config struct {
 	Project  string        `json:"project"`
 	Sponsor  string        `json:"sponsor"`
 	IssueKey string        `json:"issue_key"`
-	Statuses []string      `json:"statuses"`
+	Statuses []string      `json:"statuses,omitempty"`
+	CLIs     []CLISpec     `json:"clis,omitempty"`
 	Repos    []Repo        `json:"repos"`
 	Agents   []AgentSpec   `json:"agents"`
 	Memory   *MemoryConfig `json:"memory,omitempty"`
 }
 
 type AgentMeta struct {
-	ID          AgentID  `json:"id"`
-	Display     string   `json:"display"`
-	Role        string   `json:"role"`
-	PermBadge   string   `json:"perm_badge"`
-	CLI         string   `json:"cli"`
-	Guide       string   `json:"guide"`
-	HandOff     string   `json:"-"`
-	SeesChanges bool     `json:"-"`
-	Can         []string `json:"-"`
-	MemoryKinds []string `json:"-"`
+	ID             AgentID  `json:"id"`
+	Display        string   `json:"display"`
+	Role           string   `json:"role"`
+	PermBadge      string   `json:"perm_badge"`
+	CLI            string   `json:"cli"`
+	Protocol       string   `json:"protocol"`
+	BinaryOverride string   `json:"binary,omitempty"`
+	Guide          string   `json:"guide"`
+	HandOff        string   `json:"-"`
+	SeesChanges    bool     `json:"-"`
+	Can            []string `json:"-"`
+	MemoryKinds    []string `json:"-"`
 }
 
 var (
-	Project   = "Factory"
-	Sponsor   = "the sponsor"
-	IssueKey  = "FAC"
-	Statuses  = []string{"Backlog", "To Do", "In Progress", "In Review", "Done"}
-	Repos     []Repo
-	Memory    = DefaultMemoryConfig()
-	AllAgents []AgentID
-	Registry  = map[AgentID]AgentMeta{}
-	Models    = map[AgentID][]string{}
-	aliases   = map[string]AgentID{}
-	mentionRe = regexp.MustCompile(`$^`)
+	configMu    sync.RWMutex
+	activeCfg   Config
+	Project     = "Factory"
+	Sponsor     = "the sponsor"
+	IssueKey    = "FAC"
+	Statuses    = []string{"Backlog", "To Do", "In Progress", "In Review", "Done"}
+	Repos       []Repo
+	Memory      = DefaultMemoryConfig()
+	CLIRegistry = map[string]CLISpec{}
+	AllAgents   []AgentID
+	Registry    = map[AgentID]AgentMeta{}
+	Models      = map[AgentID][]string{}
+	aliases     = map[string]AgentID{}
+	mentionRe   = regexp.MustCompile(`$^`)
 )
 
 var (
-	idRe  = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
-	keyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
-	clis  = []string{"agy", "claude", "codex"}
+	idRe    = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+	cliIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	keyRe   = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
 )
 
 func LoadConfig(root string) (Config, error) {
@@ -105,18 +113,42 @@ func LoadConfig(root string) (Config, error) {
 	return cfg, nil
 }
 
-func Use(cfg Config) error {
-	var problems []error
-	registry, models, names := map[AgentID]AgentMeta{}, map[AgentID][]string{}, map[string]AgentID{}
-	var order []AgentID
+// ValidateConfig checks cfg without mutating active package state.
+func ValidateConfig(cfg Config) error {
+	_, _, _, _, _, err := compileConfig(cfg)
+	return err
+}
+
+func compileConfig(cfg Config) (
+	cliReg map[string]CLISpec,
+	order []AgentID,
+	registry map[AgentID]AgentMeta,
+	models map[AgentID][]string,
+	names map[string]AgentID,
+	err error,
+) {
+	cliReg, problems := resolveCLIRegistry(cfg.CLIs)
+	registry, models, names = map[AgentID]AgentMeta{}, map[AgentID][]string{}, map[string]AgentID{}
+	cliNames := make([]string, 0, len(cliReg))
+	for k := range cliReg {
+		cliNames = append(cliNames, k)
+	}
+	slices.Sort(cliNames)
+
 	for _, a := range cfg.Agents {
 		id := AgentID(a.ID)
 		if !idRe.MatchString(a.ID) || a.ID == "all" {
 			problems = append(problems, fmt.Errorf("agent id %q must be lowercase letters and digits, and not \"all\"", a.ID))
 			continue
 		}
-		if !slices.Contains(clis, a.CLI) {
-			problems = append(problems, fmt.Errorf("agent %s: cli %q must be one of %s", a.ID, a.CLI, strings.Join(clis, ", ")))
+		cliSpec, ok := cliReg[a.CLI]
+		if !ok {
+			problems = append(problems, fmt.Errorf("agent %s: cli %q must be one of %s", a.ID, a.CLI, strings.Join(cliNames, ", ")))
+		}
+		if a.Guide != "" {
+			if _, gerr := ValidateLocalPath(a.Guide); gerr != nil {
+				problems = append(problems, fmt.Errorf("agent %s: guide %w", a.ID, gerr))
+			}
 		}
 		for _, name := range append([]string{a.ID}, a.Aliases...) {
 			if _, taken := names[name]; taken || !idRe.MatchString(name) || name == "all" {
@@ -125,12 +157,26 @@ func Use(cfg Config) error {
 			names[name] = id
 		}
 		badge := "auto-approve"
-		if a.CLI == "codex" {
+		if cliSpec.Protocol == "codex" {
 			badge = "unsandboxed"
+		} else if cliSpec.Protocol == "generic" {
+			badge = "custom cli"
 		}
-		registry[id] = AgentMeta{ID: id, Display: strings.ToUpper(a.ID), Role: a.Role, PermBadge: badge, CLI: a.CLI,
-			Guide: a.Guide, HandOff: a.HandOff, SeesChanges: a.SeesChanges, Can: a.Can, MemoryKinds: a.MemoryKinds}
-		models[id] = a.Models
+		registry[id] = AgentMeta{
+			ID:             id,
+			Display:        strings.ToUpper(a.ID),
+			Role:           a.Role,
+			PermBadge:      badge,
+			CLI:            a.CLI,
+			Protocol:       cliSpec.Protocol,
+			BinaryOverride: strings.TrimSpace(a.Binary),
+			Guide:          a.Guide,
+			HandOff:        a.HandOff,
+			SeesChanges:    a.SeesChanges,
+			Can:            slices.Clone(a.Can),
+			MemoryKinds:    slices.Clone(a.MemoryKinds),
+		}
+		models[id] = cleanStrings(a.Models)
 		order = append(order, id)
 	}
 	if len(order) == 0 {
@@ -138,7 +184,7 @@ func Use(cfg Config) error {
 	}
 	slots := map[string]bool{}
 	for _, r := range cfg.Repos {
-		if !idRe.MatchString(r.Slot) || slots[r.Slot] || r.Path == "" {
+		if !idRe.MatchString(r.Slot) || slots[r.Slot] || strings.TrimSpace(r.Path) == "" {
 			problems = append(problems, fmt.Errorf("repo slot %q must be unique lowercase letters and digits with a path", r.Slot))
 		}
 		slots[r.Slot] = true
@@ -146,12 +192,26 @@ func Use(cfg Config) error {
 	if cfg.IssueKey != "" && !keyRe.MatchString(cfg.IssueKey) {
 		problems = append(problems, fmt.Errorf("issue_key %q must be uppercase letters and digits", cfg.IssueKey))
 	}
-	if err := errors.Join(problems...); err != nil {
+	if len(cfg.Statuses) > 0 {
+		seenStatus := map[string]bool{}
+		for _, s := range cfg.Statuses {
+			s = strings.TrimSpace(s)
+			if s == "" || seenStatus[strings.ToLower(s)] {
+				problems = append(problems, fmt.Errorf("status %q must be non-empty and unique", s))
+			}
+			seenStatus[strings.ToLower(s)] = true
+		}
+	}
+	err = errors.Join(problems...)
+	return
+}
+
+func Use(cfg Config) error {
+	cliReg, order, registry, models, names, err := compileConfig(cfg)
+	if err != nil {
 		return err
 	}
 
-	AllAgents, Registry, Models, aliases, Repos = order, registry, models, names, cfg.Repos
-	Project, Sponsor, IssueKey = orDefault(cfg.Project, "Factory"), orDefault(cfg.Sponsor, "the sponsor"), orDefault(cfg.IssueKey, "FAC")
 	mem := DefaultMemoryConfig()
 	if cfg.Memory != nil {
 		if cfg.Memory.CacheTTLSeconds != 0 {
@@ -167,9 +227,9 @@ func Use(cfg Config) error {
 			mem.BriefMaxChars = cfg.Memory.BriefMaxChars
 		}
 	}
-	Memory = mem
+	statuses := []string{"Backlog", "To Do", "In Progress", "In Review", "Done"}
 	if len(cfg.Statuses) > 0 {
-		Statuses = cfg.Statuses
+		statuses = cleanStrings(cfg.Statuses)
 	}
 	all := slices.Sorted(func(yield func(string) bool) {
 		for name := range names {
@@ -178,8 +238,68 @@ func Use(cfg Config) error {
 			}
 		}
 	})
-	mentionRe = regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9._-])@(` + strings.Join(append(all, "all"), "|") + `)\b`)
+	re := regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9._-])@(` + strings.Join(append(all, "all"), "|") + `)\b`)
+
+	normCfg := Config{
+		Project:  orDefault(cfg.Project, "Factory"),
+		Sponsor:  orDefault(cfg.Sponsor, "the sponsor"),
+		IssueKey: orDefault(cfg.IssueKey, "FAC"),
+		Statuses: slices.Clone(statuses),
+		CLIs:     slices.Clone(cfg.CLIs),
+		Repos:    slices.Clone(cfg.Repos),
+		Agents:   slices.Clone(cfg.Agents),
+		Memory:   &mem,
+	}
+
+	configMu.Lock()
+	activeCfg = normCfg
+	CLIRegistry = cliReg
+	AllAgents, Registry, Models, aliases, Repos = order, registry, models, names, slices.Clone(cfg.Repos)
+	Project, Sponsor, IssueKey = normCfg.Project, normCfg.Sponsor, normCfg.IssueKey
+	Memory = mem
+	Statuses = statuses
+	mentionRe = re
+	configMu.Unlock()
 	return nil
+}
+
+// CurrentConfig returns a snapshot of the active factory configuration.
+func CurrentConfig() Config {
+	configMu.RLock()
+	defer configMu.RUnlock()
+	out := activeCfg
+	out.Statuses = slices.Clone(activeCfg.Statuses)
+	out.CLIs = make([]CLISpec, len(activeCfg.CLIs))
+	for i, c := range activeCfg.CLIs {
+		c.Args = slices.Clone(c.Args)
+		c.Models = slices.Clone(c.Models)
+		out.CLIs[i] = c
+	}
+	out.Repos = slices.Clone(activeCfg.Repos)
+	out.Agents = make([]AgentSpec, len(activeCfg.Agents))
+	for i, a := range activeCfg.Agents {
+		a.Models = slices.Clone(a.Models)
+		a.Aliases = slices.Clone(a.Aliases)
+		a.Can = slices.Clone(a.Can)
+		a.MemoryKinds = slices.Clone(a.MemoryKinds)
+		out.Agents[i] = a
+	}
+	if activeCfg.Memory != nil {
+		m := *activeCfg.Memory
+		out.Memory = &m
+	} else {
+		m := Memory
+		out.Memory = &m
+	}
+	return out
+}
+
+// CLISpecFor returns the resolved CLI spec for a CLI ID.
+func CLISpecFor(id string) (CLISpec, bool) {
+	configMu.RLock()
+	defer configMu.RUnlock()
+	s, ok := CLIRegistry[id]
+	return s, ok
 }
 
 func orDefault(v, fallback string) string {
@@ -201,7 +321,23 @@ func (m AgentMeta) Binary() string {
 	if v := strings.TrimSpace(os.Getenv("FACTORY_" + strings.ToUpper(string(m.ID)) + "_BIN")); v != "" {
 		return v
 	}
+	if strings.TrimSpace(m.BinaryOverride) != "" {
+		return strings.TrimSpace(m.BinaryOverride)
+	}
+	if spec, ok := CLISpecFor(m.CLI); ok && strings.TrimSpace(spec.Binary) != "" {
+		return strings.TrimSpace(spec.Binary)
+	}
 	return m.CLI
+}
+
+func (m AgentMeta) EffectiveProtocol() string {
+	if m.Protocol != "" {
+		return m.Protocol
+	}
+	if spec, ok := CLISpecFor(m.CLI); ok && spec.Protocol != "" {
+		return spec.Protocol
+	}
+	return defaultProtocolFor(m.CLI)
 }
 
 func (m AgentMeta) Allows(action string) bool {

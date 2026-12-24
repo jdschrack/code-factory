@@ -79,5 +79,6 @@ desktop                                   phone
 - **Memory:** searchable table of canonical event-derived memories with scope/kind filters, clickable provenance links back to chat, and reinforce/supersede/quarantine controls.
 - **Design:** built-in Lit Design Studio canvas (`design/studio/*.design.json`) with freeform and auto-layout artboards, reusable Lit components and shared blocks, prototype preview, Lit/HTML/CSS export, accessibility/token audit, collaborative canvas pins, and live MCP sync (`factory design-mcp`).
 - **Config:** visual configuration editor for agents, per-agent role instructions (`agents/<id>.md`), shared team rules (`AGENTS.md`), auto-detected and custom coding-agent CLI binaries, repositories, board columns, and live reload without restarting.
+- **Terminal:** interactive PTY host shells (`Alt+9`) with multi-session tabs, working-directory presets (factory root, repos, worktrees), ANSI/xterm TUI rendering, and live resize.
 
 Empty screens say what to do next and offer the control to do it.

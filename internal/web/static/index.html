@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/static/styles.css">
 <script src="/static/app.js"></script>
 <script src="/static/config.js"></script>
+<script src="/static/terminal.js"></script>
 <script type="module" src="/static/studio.js"></script>
 </head>
 <body>
@@ -27,6 +28,7 @@
     <a id="tabbtn-memory" href="#memory"><kbd>6</kbd><span>Memory</span><b id="count-memory" class="count"></b></a>
     <a id="tabbtn-design" href="#design"><kbd>7</kbd><span>Design</span><b id="count-design" class="count"></b></a>
     <a id="tabbtn-config" href="#config"><kbd>8</kbd><span>Config</span><b id="count-config" class="count"></b></a>
+    <a id="tabbtn-terminal" href="#terminal"><kbd>9</kbd><span>Terminal</span><b id="count-terminal" class="count"></b></a>
   </nav>
   <div class="rail-foot">
     <span id="conn" class="conn" role="status">Connecting</span>
@@ -183,6 +185,39 @@
       </div>
       <div id="cfg-body" class="cfg-body"></div>
     </section>
+
+    <section id="tab-terminal" class="terminal-screen" aria-labelledby="tabbtn-terminal" hidden>
+      <div class="screen-head">
+        <h2 class="title">Terminal</h2>
+        <span id="term-host" class="tag"></span>
+        <div id="term-tabs" class="seg" role="tablist" aria-label="Terminal sessions"></div>
+        <span class="spacer"></span>
+        <label for="term-cwd" class="vh">Working directory for new shell</label>
+        <select id="term-cwd" class="select term-cwd"></select>
+        <button id="term-new" type="button" class="btn btn--sm">New shell</button>
+        <button id="term-ctrlc" type="button" class="btn btn--quiet btn--sm">Ctrl+C</button>
+        <button id="term-close" type="button" class="btn btn--quiet btn--sm">Close</button>
+      </div>
+      <div class="term-stage">
+        <div class="term-meta spread">
+          <span id="term-title" class="caption cfg-mono"></span>
+          <div class="row term-keys" role="toolbar" aria-label="Terminal quick keys">
+            <button type="button" class="btn btn--quiet btn--sm term-key" data-term-seq="esc">Esc</button>
+            <button type="button" class="btn btn--quiet btn--sm term-key" data-term-seq="tab">Tab</button>
+            <button type="button" class="btn btn--quiet btn--sm term-key" data-term-seq="up" aria-label="Previous command">Up</button>
+            <button type="button" class="btn btn--quiet btn--sm term-key" data-term-seq="down" aria-label="Next command">Down</button>
+            <button type="button" class="btn btn--quiet btn--sm term-key" data-term-seq="ctrll" aria-label="Clear screen (Ctrl+L)">Ctrl+L</button>
+            <button type="button" class="btn btn--quiet btn--sm term-key" data-term-seq="ctrld" aria-label="End of input (Ctrl+D)">Ctrl+D</button>
+          </div>
+        </div>
+        <div id="term-viewport" class="term-viewport">
+          <label for="term-input" class="vh">Terminal input</label>
+          <textarea id="term-input" class="term-input" rows="1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+          <div id="term-rows" class="term-rows" aria-live="off"></div>
+          <span id="term-measure" class="term-measure" aria-hidden="true">MMMMMMMMMM</span>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -213,7 +248,7 @@
     <h3>Keys</h3>
     <ul>
       <li><code>Enter</code> send, <code>Shift+Enter</code> new line</li>
-      <li><code>Alt+1</code> Chat, <code>Alt+2</code> Board, <code>Alt+3</code> Agents, <code>Alt+4</code> Runs, <code>Alt+5</code> Changes, <code>Alt+6</code> Memory, <code>Alt+7</code> Design, <code>Alt+8</code> Config</li>
+      <li><code>Alt+1</code> Chat, <code>Alt+2</code> Board, <code>Alt+3</code> Agents, <code>Alt+4</code> Runs, <code>Alt+5</code> Changes, <code>Alt+6</code> Memory, <code>Alt+7</code> Design, <code>Alt+8</code> Config, <code>Alt+9</code> Terminal</li>
       <li><code>Left</code> and <code>Right</code> move between agent tabs</li>
       <li><code>J</code> and <code>K</code> open the next and previous changed file</li>
     </ul>

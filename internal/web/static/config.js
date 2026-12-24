@@ -41,10 +41,13 @@
     binaries: [],
     repoStatus: [],
     selectedAgentIdx: 0,
-    probeResults: {}, // key -> {found, path, version, error, busy}
+    probeResults: {}, // key -> {found, path, version, error, busy, detected_models, detected_agents, model_error, agent_error}
+    modelFilter: {},  // key -> filter text for long model lists
     newCli: { id: '', label: '', binary: '', protocol: 'generic', argsText: '-p\n{{prompt}}', promptVia: 'arg', modelsText: '' },
     newStatus: '',
   };
+
+  let fieldSeq = 0;
 
   const $ = id => host.$(id);
   const h = (...args) => host.h(...args);
@@ -113,10 +116,49 @@
     const cli = allConfiguredCLIs().find(c => c.id === cliId);
     if (!cli) return { found: false, error: 'Unknown CLI' };
     if (C.probeResults['bin:' + cli.binary]) return C.probeResults['bin:' + cli.binary];
-    if (cli.detected && cli.detected.binary === cli.binary) {
+    if (cli.detected && (cli.detected.binary === cli.binary || cli.detected.path === cli.binary)) {
       return { found: cli.detected.found, path: cli.detected.path, version: cli.detected.version, error: cli.detected.error };
     }
     return { found: null, label: 'Not checked yet' };
+  }
+
+  function cliDiscovery(cli, overrideBin = '') {
+    const bin = String(overrideBin || cli?.binary || '').trim();
+    const probed = bin ? C.probeResults['bin:' + bin] : null;
+    if (probed && !probed.busy) {
+      return {
+        detectedModels: probed.detected_models || [],
+        detectedAgents: probed.detected_agents || [],
+        modelError: probed.model_error || '',
+        agentError: probed.agent_error || '',
+      };
+    }
+    if (!overrideBin && cli?.detected && (cli.detected.binary === cli.binary || cli.detected.path === cli.binary)) {
+      return {
+        detectedModels: cli.detected.detected_models || [],
+        detectedAgents: cli.detected.detected_agents || [],
+        modelError: cli.detected.model_error || '',
+        agentError: cli.detected.agent_error || '',
+      };
+    }
+    return { detectedModels: [], detectedAgents: [], modelError: '', agentError: '' };
+  }
+
+  function availableModelsForCLI(cli, overrideBin = '') {
+    const disc = cliDiscovery(cli, overrideBin);
+    const out = [];
+    const seen = new Set();
+    for (const m of disc.detectedModels) {
+      if (!m?.id || seen.has(m.id)) continue;
+      seen.add(m.id);
+      out.push({ id: m.id, label: m.label || '', fromBinary: true });
+    }
+    for (const id of cli?.models || []) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: '', fromBinary: false });
+    }
+    return out;
   }
 
   function markDirty() {
@@ -221,7 +263,7 @@
     }
   }
 
-  async function probeBinary(binary) {
+  async function probeBinary(binary, opts = {}) {
     const bin = String(binary || '').trim();
     if (!bin) {
       host.toast('Enter a binary name or path first.', true);
@@ -231,10 +273,23 @@
     C.probeResults[key] = { busy: true };
     render();
     try {
-      const res = await host.api('POST', '/api/config/probe-binary', { binary: bin });
+      const res = await host.api('POST', '/api/config/probe-binary', {
+        binary: bin,
+        id: opts.id || '',
+        protocol: opts.protocol || '',
+      });
       C.probeResults[key] = res;
-      if (res.found) host.toast(`Found ${res.path}${res.version ? ' (' + res.version + ')' : ''}`);
-      else host.toast(res.error || `${bin} not found`, true);
+      if (res.found) {
+        const parts = [];
+        if (res.version) parts.push(res.version);
+        const mc = (res.detected_models || []).length;
+        const ac = (res.detected_agents || []).length;
+        if (mc) parts.push(`${mc} model${mc === 1 ? '' : 's'}`);
+        if (ac) parts.push(`${ac} agent${ac === 1 ? '' : 's'}`);
+        host.toast(`Found ${res.path}${parts.length ? ' (' + parts.join(' · ') + ')' : ''}`);
+      } else {
+        host.toast(res.error || `${bin} not found`, true);
+      }
     } catch (err) {
       C.probeResults[key] = { found: false, error: err.message };
       host.fail(err);
@@ -277,10 +332,113 @@
   }
 
   function field(labelText, control, hintText) {
+    let inputEl = null;
+    if (control instanceof HTMLElement) {
+      inputEl = control.matches('input, select, textarea')
+        ? control
+        : control.querySelector('input, select, textarea');
+    }
+    let forId = null;
+    if (inputEl) {
+      if (!inputEl.id) inputEl.id = 'cfg-f-' + (++fieldSeq);
+      forId = inputEl.id;
+    }
     return h('div', { class: 'field' },
-      h('label', null, labelText),
+      h('label', forId ? { for: forId } : null, labelText),
       control,
       hintText && h('span', { class: 'hint cfg-hint' }, hintText));
+  }
+
+  function renderDiscoveryPills(models, agentsList, opts = {}) {
+    const {
+      selectedSet = null,
+      onToggleModel = null,
+      onSelectAgent = null,
+      selectedAgent = '',
+      filterKey = '',
+      modelEmptyText = '',
+      agentEmptyText = '',
+      modelError = '',
+      agentError = '',
+      headerActions = null,
+    } = opts;
+
+    const filterVal = filterKey ? (C.modelFilter[filterKey] || '') : '';
+    const q = filterVal.trim().toLowerCase();
+    const visibleModels = q
+      ? models.filter(m => m.id.toLowerCase().includes(q) || (m.label || '').toLowerCase().includes(q))
+      : models;
+
+    const modelBlock = h('div', { class: 'cfg-disc-section' },
+      h('div', { class: 'spread cfg-disc-head' },
+        h('span', { class: 'label' }, `Models from binary (${models.length})`),
+        h('div', { class: 'row cfg-gap-sm' },
+          models.length > 8 && filterKey && h('input', {
+            type: 'search',
+            class: 'input cfg-filter-input',
+            value: filterVal,
+            placeholder: 'Filter models…',
+            'aria-label': 'Filter models',
+            autocorrect: 'off',
+            autocapitalize: 'none',
+            spellcheck: 'false',
+            oninput: e => {
+              C.modelFilter[filterKey] = e.target.value;
+              const start = e.target.selectionStart;
+              render();
+              const next = document.querySelector(`[data-filter-key="${filterKey}"]`);
+              if (next) {
+                next.focus();
+                if (typeof start === 'number') next.setSelectionRange(start, start);
+              }
+            },
+            'data-filter-key': filterKey,
+          }),
+          headerActions)),
+      visibleModels.length > 0
+        ? h('div', { class: 'cfg-chip-scroll' }, ...visibleModels.map(m => {
+            const active = selectedSet ? selectedSet.has(m.id) : false;
+            const title = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id;
+            if (onToggleModel) {
+              return h('button', {
+                type: 'button',
+                class: 'cfg-toggle-pill',
+                'aria-pressed': String(active),
+                title,
+                onclick: () => onToggleModel(m.id),
+              }, (active ? '✓ ' : '+ ') + m.id);
+            }
+            return h('span', { class: 'tag cfg-mono', title }, m.id);
+          }))
+        : h('p', { class: 'caption' },
+            models.length > 0 ? `No models matching "${filterVal}".` : (modelError || modelEmptyText || 'No non-interactive model list reported by this binary.')));
+
+    const agentBlock = h('div', { class: 'cfg-disc-section' },
+      h('div', { class: 'spread cfg-disc-head' },
+        h('span', { class: 'label' }, `Agents from binary (${agentsList.length})`)),
+      agentsList.length > 0
+        ? h('div', { class: 'cfg-chip-scroll' }, ...agentsList.map(a => {
+            const metaParts = [];
+            if (a.label && a.label !== a.id) metaParts.push(a.label);
+            if (a.source) metaParts.push(a.source);
+            if (a.description) metaParts.push(a.description);
+            const title = metaParts.length ? `${a.id} — ${metaParts.join(' · ')}` : a.id;
+            const text = a.source ? `${a.id} (${a.source})` : a.id;
+            if (onSelectAgent) {
+              const active = selectedAgent === a.id;
+              return h('button', {
+                type: 'button',
+                class: 'cfg-toggle-pill',
+                'aria-pressed': String(active),
+                title,
+                onclick: () => onSelectAgent(active ? '' : a.id),
+              }, (active ? '✓ ' : '') + text);
+            }
+            return h('span', { class: 'tag cfg-mono', title }, text);
+          }))
+        : h('p', { class: 'caption' }, agentError || agentEmptyText || 'No CLI subagents reported by this binary.'));
+
+    return { modelBlock, agentBlock };
   }
 
   // ---- Sub-tab 1: Agents & Instructions ----
@@ -294,10 +452,11 @@
       id = 'agent' + n;
     }
     const clis = allConfiguredCLIs();
-    const preferred = clis.find(c => c.detected?.found) || clis[0] || { id: 'claude', models: ['sonnet', 'opus'] };
+    const preferred = clis.find(c => c.detected?.found) || clis[0] || { id: 'claude', models: [] };
     C.config.agents.push({
       id,
       cli: preferred.id,
+      cli_agent: '',
       role: 'Specialist',
       guide: `agents/${id}.md`,
       models: [...(preferred.models || [])],
@@ -408,10 +567,16 @@
 
     const selectedCLI = clis.find(c => c.id === sel.cli);
     const binSt = cliBinaryStatus(sel.cli, sel.binary);
+    const disc = cliDiscovery(selectedCLI, sel.binary);
+    const availableModels = availableModelsForCLI(selectedCLI, sel.binary);
+    const selModelSet = new Set(sel.models || []);
     const idInput = h('input', {
       class: 'input',
       value: sel.id || '',
       placeholder: 'e.g. planner, builder, designer',
+      autocorrect: 'off',
+      autocapitalize: 'none',
+      spellcheck: 'false',
       oninput: e => {
         const oldId = sel.id;
         const nextId = e.target.value.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -459,10 +624,47 @@
 
     const teammates = agents.filter(a => a.id && a.id !== sel.id);
     const modelsInput = h('input', {
-      class: 'input',
+      class: 'input cfg-mono',
       value: (sel.models || []).join(', '),
       placeholder: 'Leave blank to let the CLI choose',
+      autocorrect: 'off',
+      autocapitalize: 'none',
+      spellcheck: 'false',
       oninput: e => { sel.models = parseList(e.target.value); markDirty(); },
+    });
+
+    const cliAgentInput = h('input', {
+      class: 'input cfg-mono',
+      value: sel.cli_agent || '',
+      placeholder: 'Leave blank for default CLI agent',
+      autocorrect: 'off',
+      autocapitalize: 'none',
+      spellcheck: 'false',
+      oninput: e => { sel.cli_agent = e.target.value.trim(); markDirty(); },
+    });
+
+    const agentDiscPills = renderDiscoveryPills(availableModels, disc.detectedAgents, {
+      selectedSet: selModelSet,
+      onToggleModel: id => {
+        const list = [...(sel.models || [])];
+        const idx = list.indexOf(id);
+        if (idx >= 0) list.splice(idx, 1);
+        else list.push(id);
+        sel.models = list;
+        markDirty();
+        render();
+      },
+      selectedAgent: sel.cli_agent || '',
+      onSelectAgent: id => {
+        sel.cli_agent = id;
+        markDirty();
+        render();
+      },
+      filterKey: 'agent-' + sel.id + '-' + sel.cli,
+      modelError: disc.modelError,
+      agentError: disc.agentError,
+      modelEmptyText: binSt.found === false ? 'Binary not found — set path and click Test.' : 'No live models reported by this binary. Enter model IDs manually above.',
+      agentEmptyText: binSt.found === false ? 'Binary not found.' : 'No CLI subagents reported for this binary.',
     });
 
     const guidePathInput = h('input', {
@@ -524,24 +726,16 @@
             binSt.path ? `Resolved binary: ${binSt.path}` : (binSt.error || 'Pick any built-in or custom CLI binary')),
           field('Binary path override (optional)', h('div', { class: 'cfg-inline' },
             binaryInput,
-            h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => probeBinary(sel.binary || selectedCLI?.binary || sel.cli) }, 'Test')),
+            h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => probeBinary(sel.binary || selectedCLI?.binary || sel.cli, { id: sel.cli, protocol: selectedCLI?.protocol }) }, 'Test')),
             'Optional path override for just this agent')),
         field('Models (comma-separated, first is default)', h('div', { class: 'stack cfg-gap-sm' },
           modelsInput,
-          selectedCLI?.models?.length > 0 && h('div', { class: 'row' },
-            h('span', { class: 'caption' }, 'Suggestions:'),
-            ...selectedCLI.models.map(m => h('button', {
-              type: 'button',
-              class: 'chip',
-              onclick: () => {
-                const list = new Set(sel.models || []);
-                list.add(m);
-                sel.models = [...list];
-                modelsInput.value = sel.models.join(', ');
-                markDirty();
-              },
-            }, '+ ' + m)))),
-          'Selectable from the Agents tab for the next turn')),
+          agentDiscPills.modelBlock),
+          'Selectable from the Agents tab for the next turn. Click models reported by the binary to add or remove.'),
+        field('CLI subagent (optional)', h('div', { class: 'stack cfg-gap-sm' },
+          cliAgentInput,
+          agentDiscPills.agentBlock),
+          'Passed to the CLI via --agent (claude/agy) or {{agent}} (generic CLI) when set.')),
 
       h('section', { class: 'card stack' },
         h('h3', { class: 'card-head' }, 'Hand-off rule'),
@@ -656,10 +850,37 @@
         class: 'input cfg-mono',
         value: cli.binary,
         placeholder: cli.id,
+        autocorrect: 'off',
+        autocapitalize: 'none',
+        spellcheck: 'false',
         oninput: e => savePatch({ binary: e.target.value.trim() }),
       });
 
       const inUseBy = (C.config.agents || []).filter(a => a.cli === cli.id).map(a => '@' + a.id);
+      const disc = cliDiscovery(cli);
+      const pinnedSet = new Set(cli.models || []);
+      const { modelBlock, agentBlock } = renderDiscoveryPills(disc.detectedModels, disc.detectedAgents, {
+        selectedSet: pinnedSet,
+        onToggleModel: id => {
+          const next = [...(cli.models || [])];
+          const idx = next.indexOf(id);
+          if (idx >= 0) next.splice(idx, 1);
+          else next.push(id);
+          savePatch({ models: next });
+          render();
+        },
+        filterKey: 'cli-' + cli.id,
+        modelError: disc.modelError,
+        agentError: disc.agentError,
+        modelEmptyText: st.found === false ? 'Binary not found — install it or set its path and click Test.' : 'This CLI does not report a non-interactive model list.',
+        agentEmptyText: st.found === false ? 'Binary not found.' : 'No CLI subagents reported by this binary.',
+        headerActions: disc.detectedModels.length > 0 && h('div', { class: 'row cfg-gap-sm' },
+          pinnedSet.size > 0 && h('button', {
+            type: 'button',
+            class: 'btn btn--quiet btn--sm',
+            onclick: () => { savePatch({ models: [] }); render(); },
+          }, 'Clear pinned')),
+      });
 
       return h('article', { class: 'card stack cfg-cli-card' },
         h('div', { class: 'spread' },
@@ -687,18 +908,24 @@
           })),
           field('Binary command or full path', h('div', { class: 'cfg-inline' },
             binInput,
-            h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => probeBinary(binInput.value) }, 'Test'))),
+            h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => probeBinary(binInput.value, { id: cli.id, protocol: cli.protocol }) }, 'Test'))),
           field('Protocol', h('select', {
             class: 'select cfg-select-full',
             onchange: e => { savePatch({ protocol: e.target.value }); render(); },
           }, ...PROTOCOLS.map(p => h('option', { value: p.value, selected: cli.protocol === p.value }, p.label))))),
+        h('div', { class: 'cfg-disc-box stack' },
+          modelBlock,
+          agentBlock),
         h('div', { class: 'cfg-grid-2' },
-          field('Suggested models (comma-separated)', h('input', {
-            class: 'input',
+          field('Custom / pinned models (optional, comma-separated)', h('input', {
+            class: 'input cfg-mono',
             value: (cli.models || []).join(', '),
-            placeholder: 'Optional model names',
+            placeholder: 'Optional — leave blank to use live models from binary',
+            autocorrect: 'off',
+            autocapitalize: 'none',
+            spellcheck: 'false',
             oninput: e => savePatch({ models: parseList(e.target.value) }),
-          })),
+          }), 'Click binary models above to pin them, or type custom model IDs manually.'),
           cli.protocol === 'generic' && field('Pass prompt via', h('select', {
             class: 'select cfg-select-full',
             onchange: e => savePatch({ prompt_via: e.target.value }),
@@ -711,8 +938,17 @@
           placeholder: '-p\n{{prompt}}',
           oninput: e => savePatch({ args: parseLines(e.target.value) }),
         }, (cli.args || []).join('\n')),
-        'Placeholders: {{prompt}}, {{model}}, {{session}}, {{branch}}, {{root}}, {{dirs}}.'));
+        'Placeholders: {{prompt}}, {{model}}, {{agent}}, {{session}}, {{branch}}, {{root}}, {{dirs}}.'));
     });
+
+    const newCliProbe = C.newCli.binary ? C.probeResults['bin:' + C.newCli.binary.trim()] : null;
+    const newCliDisc = newCliProbe && !newCliProbe.busy && ((newCliProbe.detected_models || []).length || (newCliProbe.detected_agents || []).length)
+      ? renderDiscoveryPills(newCliProbe.detected_models || [], newCliProbe.detected_agents || [], {
+          filterKey: 'new-cli',
+          modelError: newCliProbe.model_error || '',
+          agentError: newCliProbe.agent_error || '',
+        })
+      : null;
 
     const addCustomForm = h('section', { class: 'card stack' },
       h('h3', { class: 'card-head' }, 'Add new coding agent binary'),
@@ -722,6 +958,9 @@
           class: 'input cfg-mono',
           value: C.newCli.id,
           placeholder: 'e.g. gemini or my-cli',
+          autocorrect: 'off',
+          autocapitalize: 'none',
+          spellcheck: 'false',
           oninput: e => { C.newCli.id = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); },
         }), 'Lowercase letters, digits, hyphens'),
         field('Display label', h('input', {
@@ -735,18 +974,25 @@
             class: 'input cfg-mono',
             value: C.newCli.binary,
             placeholder: 'e.g. gemini or /usr/local/bin/my-cli',
+            autocorrect: 'off',
+            autocapitalize: 'none',
+            spellcheck: 'false',
             oninput: e => { C.newCli.binary = e.target.value; },
           }),
-          h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => probeBinary(C.newCli.binary) }, 'Test')))),
+          h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => probeBinary(C.newCli.binary, { id: C.newCli.id, protocol: C.newCli.protocol }) }, 'Test')))),
+      newCliDisc && h('div', { class: 'cfg-disc-box stack' }, newCliDisc.modelBlock, newCliDisc.agentBlock),
       h('div', { class: 'cfg-grid-3' },
         field('Protocol', h('select', {
           class: 'select cfg-select-full',
           onchange: e => { C.newCli.protocol = e.target.value; render(); },
         }, ...PROTOCOLS.map(p => h('option', { value: p.value, selected: C.newCli.protocol === p.value }, p.label)))),
-        field('Suggested models', h('input', {
-          class: 'input',
+        field('Custom / pinned models (optional)', h('input', {
+          class: 'input cfg-mono',
           value: C.newCli.modelsText,
           placeholder: 'Optional comma-separated models',
+          autocorrect: 'off',
+          autocapitalize: 'none',
+          spellcheck: 'false',
           oninput: e => { C.newCli.modelsText = e.target.value; },
         })),
         C.newCli.protocol === 'generic' && field('Pass prompt via', h('select', {
@@ -791,28 +1037,37 @@
       discoveredExtras.length > 0 && h('section', { class: 'card stack' },
         h('h3', { class: 'card-head' }, `Detected on this machine (${discoveredExtras.length})`),
         h('p', { class: 'muted' }, 'These coding agent CLIs were found on your PATH and can be added to this factory with one click.'),
-        h('div', { class: 'cfg-detected-grid' }, discoveredExtras.map(b => h('div', { class: 'cfg-detected-card' },
-          h('div', { class: 'spread' },
-            h('strong', null, b.label || b.id),
-            h('span', { class: 'tag', 'data-status': 'done' }, b.version || 'Found')),
-          h('span', { class: 'caption cfg-mono' }, b.path),
-          h('button', {
-            type: 'button',
-            class: 'btn btn--sm',
-            onclick: () => {
-              upsertCLI({
-                id: b.id,
-                label: b.label || b.id,
-                binary: b.path || b.binary,
-                protocol: b.protocol || 'generic',
-                args: b.args || ['-p', '{{prompt}}'],
-                prompt_via: b.prompt_via || 'arg',
-                models: b.models || [],
-              });
-              render();
-              host.toast(`Added ${b.label || b.id}. Click Save & apply to persist.`);
-            },
-          }, '+ Add to factory'))))),
+        h('div', { class: 'cfg-detected-grid' }, discoveredExtras.map(b => {
+          const mc = (b.detected_models || []).length;
+          const ac = (b.detected_agents || []).length;
+          const metaSummary = [
+            mc ? `${mc} model${mc === 1 ? '' : 's'}` : '',
+            ac ? `${ac} agent${ac === 1 ? '' : 's'}` : '',
+          ].filter(Boolean).join(' · ');
+          return h('div', { class: 'cfg-detected-card' },
+            h('div', { class: 'spread' },
+              h('strong', null, b.label || b.id),
+              h('span', { class: 'tag', 'data-status': 'done' }, b.version || 'Found')),
+            h('span', { class: 'caption cfg-mono' }, b.path),
+            metaSummary && h('span', { class: 'caption' }, metaSummary + ' from binary'),
+            h('button', {
+              type: 'button',
+              class: 'btn btn--sm',
+              onclick: () => {
+                upsertCLI({
+                  id: b.id,
+                  label: b.label || b.id,
+                  binary: b.path || b.binary,
+                  protocol: b.protocol || 'generic',
+                  args: b.args || ['-p', '{{prompt}}'],
+                  prompt_via: b.prompt_via || 'arg',
+                  models: [],
+                });
+                render();
+                host.toast(`Added ${b.label || b.id}. Click Save & apply to persist.`);
+              },
+            }, '+ Add to factory'));
+        }))),
       h('div', { class: 'stack' }, ...cliCards),
       addCustomForm);
   }

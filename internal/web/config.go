@@ -37,7 +37,7 @@ func (s *Server) configPayload(ctx context.Context) map[string]any {
 		"config":              cfg,
 		"shared_instructions": shared,
 		"agent_instructions":  agentInst,
-		"binaries":            agents.DetectBinaries(ctx, cfg.CLIs),
+		"binaries":            agents.DetectBinariesInRoot(ctx, s.root, cfg.CLIs),
 		"repo_status":         agents.CheckRepos(s.root, cfg.Repos),
 		"factory_root":        s.root,
 		"config_exists":       statErr == nil,
@@ -45,23 +45,25 @@ func (s *Server) configPayload(ctx context.Context) map[string]any {
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.configPayload(ctx))
 }
 
 func (s *Server) handleDetectBinaries(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	cfg := agents.CurrentConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"binaries": agents.DetectBinaries(ctx, cfg.CLIs),
+		"binaries": agents.DetectBinariesInRoot(ctx, s.root, cfg.CLIs),
 	})
 }
 
 func (s *Server) handleProbeBinary(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Binary string `json:"binary"`
+		Binary   string `json:"binary"`
+		ID       string `json:"id"`
+		Protocol string `json:"protocol"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -70,9 +72,9 @@ func (s *Server) handleProbeBinary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "binary path or command name is required")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, agents.ProbeBinary(ctx, in.Binary))
+	writeJSON(w, http.StatusOK, agents.ProbeBinaryWithOptions(ctx, in.Binary, in.ID, in.Protocol, s.root))
 }
 
 func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +158,7 @@ func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.configPayload(ctx))
 }

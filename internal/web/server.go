@@ -70,6 +70,7 @@ type Server struct {
 	st     *store.Store
 	mgr    *agents.Manager
 	studio *design.Store
+	terms  *termHub
 	root   string
 	token  string
 	keyed  bool // the page itself needs ?key=<token>: off loopback, anyone on the network can ask for it
@@ -143,7 +144,7 @@ func NewServer(st *store.Store, mgr *agents.Manager, factoryRoot string, opts Op
 	logger, logf := openWebLog(factoryRoot)
 	s := &Server{
 		log: logger, logf: logf,
-		st: st, mgr: mgr, studio: design.NewStore(factoryRoot), root: factoryRoot, keyed: !bound.IP.IsLoopback(),
+		st: st, mgr: mgr, studio: design.NewStore(factoryRoot), terms: newTermHub(factoryRoot), root: factoryRoot, keyed: !bound.IP.IsLoopback(),
 		token: hex.EncodeToString(tok),
 		hosts: map[string]bool{"127.0.0.1:" + port: true, "localhost:" + port: true, "[::1]:" + port: true},
 		url:   "http://" + net.JoinHostPort(bound.IP.String(), port) + "/",
@@ -185,6 +186,9 @@ func (s *Server) Serve() error {
 // Shutdown ends SSE streams, waits for in-flight requests and closes the listener.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.closeDone()
+	if s.terms != nil {
+		s.terms.CloseAll()
+	}
 	err := s.srv.Shutdown(ctx)
 	s.ln.Close()
 	if s.logf != nil {
@@ -292,6 +296,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/memory/{id}/grants", s.handleCreateMemoryGrant)
 	s.registerStudioRoutes(mux)
 	s.registerConfigRoutes(mux)
+	s.registerTerminalRoutes(mux)
 	mux.HandleFunc("GET /api/agents", s.handleAgents)
 	mux.HandleFunc("POST /api/agents/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/agents/{id}/model", s.handleModel)

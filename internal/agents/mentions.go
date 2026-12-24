@@ -42,6 +42,7 @@ type AgentSpec struct {
 	ID          string   `json:"id"`
 	CLI         string   `json:"cli"`
 	Binary      string   `json:"binary,omitempty"`
+	CLIAgent    string   `json:"cli_agent,omitempty"`
 	Role        string   `json:"role"`
 	Guide       string   `json:"guide,omitempty"`
 	Models      []string `json:"models,omitempty"`
@@ -71,6 +72,7 @@ type AgentMeta struct {
 	CLI            string   `json:"cli"`
 	Protocol       string   `json:"protocol"`
 	BinaryOverride string   `json:"binary,omitempty"`
+	CLIAgent       string   `json:"cli_agent,omitempty"`
 	Guide          string   `json:"guide"`
 	HandOff        string   `json:"-"`
 	SeesChanges    bool     `json:"-"`
@@ -170,6 +172,7 @@ func compileConfig(cfg Config) (
 			CLI:            a.CLI,
 			Protocol:       cliSpec.Protocol,
 			BinaryOverride: strings.TrimSpace(a.Binary),
+			CLIAgent:       strings.TrimSpace(a.CLIAgent),
 			Guide:          a.Guide,
 			HandOff:        a.HandOff,
 			SeesChanges:    a.SeesChanges,

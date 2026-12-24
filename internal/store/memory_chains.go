@@ -46,23 +46,140 @@ type GrantInput struct {
 	ExpiresUnix int64
 }
 
+func loadProjectedActiveObjectsTx(tx *sql.Tx) ([]MemoryObject, error) {
+	rows, err := tx.Query(`
+		SELECT o.id, o.obj_type, o.kind, o.scope, o.path_prefix, o.title, o.summary, o.body,
+		       o.status, o.version, o.reinforce_count, o.created_by, COALESCE(NULLIF(o.owner, ''), o.created_by),
+		       COALESCE(NULLIF(o.visibility, ''), 'shared'), o.source_event_id,
+		       o.created_at, o.updated_at, o.last_used_at, o.updated_unix, o.valid_from_unix, o.valid_to_unix
+		FROM memory_objects o
+		WHERE o.status = 'active'
+		  AND o.id IN (SELECT object_id FROM memory_fts)
+		ORDER BY o.seq ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MemoryObject
+	for rows.Next() {
+		var o MemoryObject
+		if err := rows.Scan(
+			&o.ID, &o.ObjType, &o.Kind, &o.Scope, &o.PathPrefix, &o.Title, &o.Summary, &o.Body,
+			&o.Status, &o.Version, &o.ReinforceCount, &o.CreatedBy, &o.Owner,
+			&o.Visibility, &o.SourceEventID,
+			&o.CreatedAt, &o.UpdatedAt, &o.LastUsedAt, &o.UpdatedUnix, &o.ValidFromUnix, &o.ValidToUnix,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func refitVectorsTx(tx *sql.Tx, eventID int64) error {
+	active, err := loadProjectedActiveObjectsTx(tx)
+	if err != nil {
+		return fmt.Errorf("load active memories for vector fit: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM memory_vectors`); err != nil {
+		return fmt.Errorf("clear memory_vectors: %w", err)
+	}
+	nowUnix := time.Now().Unix()
+	if len(active) == 0 {
+		return saveVectorModelTx(tx, nil, nowUnix)
+	}
+	model, vecs, err := FitVectorModel(active, eventID)
+	if err != nil {
+		return err
+	}
+	if model == nil {
+		return saveVectorModelTx(tx, nil, nowUnix)
+	}
+	for _, o := range active {
+		v, ok := vecs[o.ID]
+		if !ok || len(v) == 0 {
+			continue
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO memory_vectors (object_id, model, dims, vector_blob, event_id, updated_unix)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			o.ID, model.Model, model.Dims, EncodeVector(v), eventID, nowUnix,
+		); err != nil {
+			return fmt.Errorf("insert memory_vectors: %w", err)
+		}
+	}
+	return saveVectorModelTx(tx, model, nowUnix)
+}
+
 func upsertVectorTx(tx *sql.Tx, obj MemoryObject, eventID int64) error {
+	var projectedCount int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM memory_fts`).Scan(&projectedCount)
+
+	existing, err := loadVectorModel(tx)
+	if err != nil {
+		existing = nil
+	}
+	needRefit := existing == nil ||
+		projectedCount <= VectorRefitDocLimit ||
+		absInt(projectedCount-existing.DocCount) >= VectorRefitDelta
+
+	if needRefit {
+		return refitVectorsTx(tx, eventID)
+	}
 	if _, err := tx.Exec(`DELETE FROM memory_vectors WHERE object_id = ?`, obj.ID); err != nil {
 		return fmt.Errorf("delete memory_vectors: %w", err)
 	}
 	if obj.Status != "active" {
 		return nil
 	}
-	vec := EmbedLocal(obj.Scope, obj.Kind, obj.PathPrefix, obj.Title, obj.Summary, obj.Body)
-	_, err := tx.Exec(`
+	vec, ok := existing.TransformText(BuildVectorDocument(obj))
+	if !ok {
+		return refitVectorsTx(tx, eventID)
+	}
+	_, err = tx.Exec(`
 		INSERT INTO memory_vectors (object_id, model, dims, vector_blob, event_id, updated_unix)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		obj.ID, LocalVectorModel, LocalVectorDims, EncodeVector(vec), eventID, time.Now().Unix(),
+		obj.ID, existing.Model, existing.Dims, EncodeVector(vec), eventID, time.Now().Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("insert memory_vectors: %w", err)
 	}
 	return nil
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func (s *Store) loadCachedVectorModel() (*VectorModel, error) {
+	var evID, upd int64
+	err := s.db.QueryRow(`SELECT event_id, updated_unix FROM memory_vector_models WHERE name = 'active'`).Scan(&evID, &upd)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.vecMu.Lock()
+		s.vecModel = nil
+		s.vecMu.Unlock()
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.vecMu.RLock()
+	cached := s.vecModel
+	s.vecMu.RUnlock()
+	if cached != nil && cached.EventID == evID && cached.UpdatedAt == upd {
+		return cached, nil
+	}
+	loaded, err := loadVectorModel(s.db)
+	if err != nil {
+		return nil, err
+	}
+	s.vecMu.Lock()
+	s.vecModel = loaded
+	s.vecMu.Unlock()
+	return loaded, nil
 }
 
 func updateWatermarkTx(tx *sql.Tx, name string, eventID int64) error {
@@ -169,9 +286,6 @@ func (s *Store) ProjectPending(limit int) (int, error) {
 			if err := upsertFTSTx(tx, obj); err != nil {
 				return 0, err
 			}
-			if err := upsertVectorTx(tx, obj, p.eventID); err != nil {
-				return 0, err
-			}
 			projected++
 		}
 		if p.eventID > maxProjected {
@@ -180,6 +294,9 @@ func (s *Store) ProjectPending(limit int) (int, error) {
 	}
 	if len(list) < limit {
 		maxProjected = lag.LatestEventID
+	}
+	if err := refitVectorsTx(tx, maxProjected); err != nil {
+		return 0, err
 	}
 	if err := updateWatermarkTx(tx, "fts", maxProjected); err != nil {
 		return 0, err
@@ -863,43 +980,45 @@ func (s *Store) hybridRetrieve(queryText string, limit int) ([]hybridCandidate, 
 		}
 	}
 
-	// 2. Derived local semantic vector candidates.
-	qVec := EmbedLocal(queryText)
-	vrows, err := s.db.Query(`SELECT object_id, vector_blob FROM memory_vectors`)
-	if err == nil {
-		type vhit struct {
-			id    string
-			score float64
-		}
-		var vhits []vhit
-		for vrows.Next() {
-			var id string
-			var blob []byte
-			if err := vrows.Scan(&id, &blob); err != nil {
-				break
+	// 2. Derived Snowball TF-IDF / Truncated SVD (LSA) vector candidates.
+	model, _ := s.loadCachedVectorModel()
+	if qVec, ok := model.TransformText(queryText); ok {
+		vrows, err := s.db.Query(`SELECT object_id, vector_blob FROM memory_vectors WHERE model = ? AND dims = ?`, model.Model, model.Dims)
+		if err == nil {
+			type vhit struct {
+				id    string
+				score float64
 			}
-			sim := CosineSimilarity(qVec, DecodeVector(blob))
-			if sim >= 0.22 {
-				vhits = append(vhits, vhit{id: id, score: sim})
+			var vhits []vhit
+			for vrows.Next() {
+				var id string
+				var blob []byte
+				if err := vrows.Scan(&id, &blob); err != nil {
+					break
+				}
+				sim := CosineSimilarity(qVec, DecodeVector(blob))
+				if sim >= VectorMinCosine {
+					vhits = append(vhits, vhit{id: id, score: sim})
+				}
 			}
-		}
-		vrows.Close()
-		sort.Slice(vhits, func(i, j int) bool { return vhits[i].score > vhits[j].score })
-		if len(vhits) > pool {
-			vhits = vhits[:pool]
-		}
-		for idx, h := range vhits {
-			rank := idx + 1
-			if existing, ok := byID[h.id]; ok {
-				existing.vectorScore = h.score
-				existing.rrfScore += 1.0/float64(40+rank) + h.score*0.02
-				existing.plane = "fts+vector"
-			} else {
-				byID[h.id] = &hybridCandidate{
-					id:          h.id,
-					vectorScore: h.score,
-					rrfScore:    1.0/float64(40+rank) + h.score*0.02,
-					plane:       "vector",
+			vrows.Close()
+			sort.Slice(vhits, func(i, j int) bool { return vhits[i].score > vhits[j].score })
+			if len(vhits) > pool {
+				vhits = vhits[:pool]
+			}
+			for idx, h := range vhits {
+				rank := idx + 1
+				if existing, ok := byID[h.id]; ok {
+					existing.vectorScore = h.score
+					existing.rrfScore += 1.0/float64(40+rank) + h.score*0.02
+					existing.plane = "fts+vector"
+				} else {
+					byID[h.id] = &hybridCandidate{
+						id:          h.id,
+						vectorScore: h.score,
+						rrfScore:    1.0/float64(40+rank) + h.score*0.02,
+						plane:       "vector",
+					}
 				}
 			}
 		}
@@ -1022,7 +1141,11 @@ func (s *Store) QueryMemories(q MemoryQuery) ([]MemoryEvidence, error) {
 	rows.Close()
 
 	needle := strings.ToLower(strings.TrimSpace(q.Query))
-	qVec := EmbedLocal(q.Query)
+	model, _ := s.loadCachedVectorModel()
+	var qVec []float32
+	if needle != "" && model != nil {
+		qVec, _ = model.TransformText(q.Query)
+	}
 	out := make([]MemoryEvidence, 0, min(len(all), limit))
 	for _, o := range all {
 		if q.AsOfUnix > 0 {
@@ -1039,13 +1162,17 @@ func (s *Store) QueryMemories(q MemoryQuery) ([]MemoryEvidence, error) {
 		plane := "canonical"
 		if needle != "" {
 			lexMatch := strings.Contains(strings.ToLower(o.Title+" "+o.Summary+" "+o.Body+" "+o.PathPrefix), needle)
-			vecScore = CosineSimilarity(qVec, EmbedLocal(o.Scope, o.Kind, o.PathPrefix, o.Title, o.Summary, o.Body))
-			if !lexMatch && vecScore < 0.25 {
+			if len(qVec) > 0 {
+				if dVec, ok := model.TransformText(BuildVectorDocument(o)); ok {
+					vecScore = CosineSimilarity(qVec, dVec)
+				}
+			}
+			if !lexMatch && vecScore < VectorMinCosine {
 				continue
 			}
-			if lexMatch && vecScore >= 0.25 {
+			if lexMatch && vecScore >= VectorMinCosine {
 				plane = "fts+vector"
-			} else if vecScore >= 0.25 {
+			} else if vecScore >= VectorMinCosine {
 				plane = "vector"
 			}
 		}
@@ -1122,9 +1249,9 @@ func (s *Store) RebuildMemoryIndex() (int, error) {
 		if err := upsertFTSTx(tx, o); err != nil {
 			return 0, err
 		}
-		if err := upsertVectorTx(tx, o, latest); err != nil {
-			return 0, err
-		}
+	}
+	if err := refitVectorsTx(tx, latest); err != nil {
+		return 0, err
 	}
 	if err := updateWatermarkTx(tx, "fts", latest); err != nil {
 		return 0, err
@@ -1151,6 +1278,7 @@ func (s *Store) RebuildCanonicalFromEvents() (replayedEvents int, activeObjects 
 	for _, stmt := range []string{
 		`DELETE FROM memory_fts`,
 		`DELETE FROM memory_vectors`,
+		`DELETE FROM memory_vector_models`,
 		`DELETE FROM memory_relations`,
 		`DELETE FROM memory_versions`,
 		`DELETE FROM memory_grants`,

@@ -370,7 +370,8 @@ func upsertFTSTx(tx *sql.Tx, obj MemoryObject) error {
 	}
 	_, err := tx.Exec(
 		`INSERT INTO memory_fts (object_id, scope, kind, path_prefix, title, summary, body) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		obj.ID, obj.Scope, obj.Kind, obj.PathPrefix, obj.Title, obj.Summary, obj.Body,
+		obj.ID, obj.Scope, obj.Kind, normalizeForFTS(obj.PathPrefix),
+		normalizeForFTS(obj.Title), normalizeForFTS(obj.Summary), normalizeForFTS(obj.Body),
 	)
 	if err != nil {
 		return fmt.Errorf("insert memory_fts: %w", err)
@@ -750,11 +751,28 @@ func buildFTSQuery(raw string) string {
 		return unicode.IsSpace(r) || r == '"' || r == '\'' || r == '(' || r == ')' || r == '*'
 	})
 	var quoted []string
+	seen := map[string]bool{}
 	for _, f := range fields {
 		f = strings.TrimSpace(f)
 		if f == "" {
 			continue
 		}
+		parts := splitCodeTokens(f)
+		if len(parts) > 1 {
+			for _, p := range parts {
+				if len(p) < 2 || seen[p] {
+					continue
+				}
+				seen[p] = true
+				quoted = append(quoted, `"`+strings.ReplaceAll(p, `"`, `""`)+`"`)
+			}
+			continue
+		}
+		low := strings.ToLower(f)
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
 		quoted = append(quoted, `"`+strings.ReplaceAll(f, `"`, `""`)+`"`)
 	}
 	return strings.Join(quoted, " ")

@@ -480,7 +480,7 @@ non-zero if any gate fails.
 | `factory check-config` | Check role guides, agent CLIs and repository paths. |
 | `factory serve [--addr] [--lan] [--open] [--unsafe-host] [--db]` | Run the coordinator and console, or print the URL of the one running. |
 | `factory issue <list\|show\|create\|comment\|move\|set\|link\|rank\|help>` | Work with issues. |
-| `factory memory <query\|show\|record\|update\|supersede\|compress\|decay\|lifecycle\|share\|revoke\|grants\|state\|status\|project\|rebuild\|export\|import\|help>` | Query (hybrid FTS5 + local semantic vector, with `--as-of` temporal hydration), record, version, supersede, compress, decay, share via grants, and replay canonical memories. |
+| `factory memory <query\|show\|record\|update\|supersede\|compress\|decay\|lifecycle\|share\|revoke\|grants\|state\|status\|project\|rebuild\|export\|import\|help>` | Query (hybrid FTS5 `porter` + Snowball TF-IDF/LSA vector, with `--as-of` temporal hydration), record, version, supersede, compress, decay, share via grants, and replay canonical memories. |
 | `factory up <branch>` | Create the worktrees for a branch. |
 | `factory down <branch> [--force]` | Remove them. |
 | `factory gates <branch>` | Run each changed worktree's gates. |

@@ -1,100 +1,71 @@
 package store
 
 import (
+	"bytes"
+	"database/sql"
 	"encoding/binary"
-	"hash/fnv"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"unicode"
+
+	"github.com/james-bowman/nlp"
+	"github.com/kljensen/snowball/english"
+	"gonum.org/v1/gonum/mat"
 )
 
 const (
-	LocalVectorModel = "local-semantic-v1"
-	LocalVectorDims  = 128
+	VectorModelTFIDF    = "snowball-tfidf-v1"
+	VectorModelLSA      = "snowball-tfidf-lsa-v1"
+	LSAMaxDims          = 64
+	VectorRefitDocLimit = 250
+	VectorRefitDelta    = 25
+	VectorMinCosine     = 0.15
 )
 
-// conceptGroups maps domain-equivalent software engineering terms onto shared canonical concept tags
-// so local cosine similarity connects semantically related queries even without exact keyword overlap.
-var conceptGroups = map[string][]string{
-	"concept:auth":     {"auth", "oauth", "jwt", "dpop", "jwks", "token", "bearer", "session", "cookie", "passkey", "login", "signin", "pkce", "credential", "oidc", "eddsa", "ed25519"},
-	"concept:crypto":   {"hmac", "signature", "sign", "verify", "validat", "checksum", "digest", "hash", "sha256", "tls", "cert", "encrypt", "decrypt", "key", "nonce", "jti"},
-	"concept:privacy":  {"log", "logging", "trace", "span", "metric", "telemetry", "observ", "redact", "pii", "phi", "hipaa", "secret", "opaque", "patient", "consent", "erasure", "audit"},
-	"concept:cache":    {"cache", "cached", "ttl", "reset", "evict", "stale", "fresh", "compact", "prompt", "quota", "subscrip", "budget", "uncached"},
-	"concept:storage":  {"db", "database", "sql", "sqlite", "postgres", "clickhouse", "migrat", "schema", "table", "index", "fts", "wal", "query", "vector", "embed", "project"},
-	"concept:testing":  {"test", "spec", "gate", "lint", "clippy", "biome", "e2e", "playwright", "assert", "mock", "fixture", "bench", "flaky", "race"},
-	"concept:frontend": {"ui", "web", "lit", "component", "css", "style", "theme", "dark", "light", "contrast", "layout", "modal", "drawer", "router", "topbar", "header", "design", "studio"},
-	"concept:sre":      {"error", "panic", "timeout", "retry", "rollback", "failover", "sre", "alert", "slo", "runbook", "incident", "health", "liveness", "readiness", "k8s", "kustomize"},
-	"concept:http":     {"api", "http", "rest", "route", "endpoint", "handler", "middleware", "webhook", "sse", "stream", "cors", "csp", "header", "proxy", "openapi"},
-	"concept:memory":   {"memory", "context", "brief", "state", "artifact", "provenance", "evidence", "supersede", "compress", "decay", "quarantine", "grant", "policy", "scope"},
-	"concept:git":      {"git", "branch", "worktree", "commit", "diff", "merge", "rebase", "pr", "pull", "repo", "checkout"},
-}
+// codeTokeniser splits code identifiers (camelCase, PascalCase, snake_case, paths),
+// removes English stop words, stems terms using the Snowball English stemmer, and
+// emits both unigrams and adjacent word bigrams for phrase specificity.
+type codeTokeniser struct{}
 
-var termToConcepts = func() map[string][]string {
-	m := map[string][]string{}
-	for concept, terms := range conceptGroups {
-		for _, t := range terms {
-			m[t] = append(m[t], concept)
-		}
-	}
-	return m
-}()
-
-var stopWords = map[string]bool{
-	"the": true, "and": true, "for": true, "with": true, "that": true, "this": true,
-	"from": true, "into": true, "over": true, "only": true, "when": true, "then": true,
-	"than": true, "not": true, "are": true, "was": true, "were": true, "have": true,
-	"has": true, "had": true, "use": true, "using": true, "used": true,
-}
-
-// EmbedLocal builds a deterministic, L2-normalized local semantic vector combining
-// identifier-split stemmed tokens, software-engineering concept tags, and character 3-grams.
-func EmbedLocal(parts ...string) []float32 {
-	vec := make([]float32, LocalVectorDims)
-	text := strings.Join(parts, " ")
-	tokens := tokenizeSemantic(text)
-	for _, tok := range tokens {
-		if stopWords[tok] || len(tok) < 2 {
+func (codeTokeniser) Tokenise(text string) []string {
+	raw := splitCodeTokens(text)
+	stems := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		if len(tok) < 2 || english.IsStopWord(tok) {
 			continue
 		}
-		stem := stemSimple(tok)
-		addFeature(vec, "t:"+tok, 1.5)
-		if stem != tok && len(stem) >= 2 {
-			addFeature(vec, "s:"+stem, 2.0)
+		st := english.Stem(tok, false)
+		if len(st) < 2 {
+			continue
 		}
-		// Concept expansion (exact token, stem, or prefix match on curated stems).
-		seenConcept := map[string]bool{}
-		for _, candidate := range []string{tok, stem} {
-			for _, c := range termToConcepts[candidate] {
-				if !seenConcept[c] {
-					seenConcept[c] = true
-					addFeature(vec, c, 2.5)
-				}
-			}
-			for key, concepts := range termToConcepts {
-				if len(key) >= 4 && strings.HasPrefix(candidate, key) {
-					for _, c := range concepts {
-						if !seenConcept[c] {
-							seenConcept[c] = true
-							addFeature(vec, c, 2.2)
-						}
-					}
-				}
-			}
-		}
-		// Character 3-grams for fuzzy/morphological matching.
-		if len(tok) >= 3 {
-			padded := "^" + tok + "$"
-			for i := 0; i+3 <= len(padded); i++ {
-				addFeature(vec, "g:"+padded[i:i+3], 0.55)
-			}
+		stems = append(stems, st)
+	}
+	if len(stems) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(stems)*2)
+	for i, st := range stems {
+		out = append(out, st)
+		if i > 0 {
+			out = append(out, stems[i-1]+"_"+st)
 		}
 	}
-	normalizeVec(vec)
-	return vec
+	return out
 }
 
-// tokenizeSemantic splits camelCase, snake_case, kebab-case, and paths into lowercase tokens.
-func tokenizeSemantic(s string) []string {
+func (t codeTokeniser) ForEachIn(text string, f func(token string)) {
+	for _, tok := range t.Tokenise(text) {
+		f(tok)
+	}
+}
+
+// splitCodeTokens splits text into lowercase alphanumeric words, breaking on
+// punctuation, underscores, hyphens, and camelCase/PascalCase/acronym transitions.
+func splitCodeTokens(s string) []string {
+	runes := []rune(s)
 	var out []string
 	var cur []rune
 	flush := func() {
@@ -103,60 +74,310 @@ func tokenizeSemantic(s string) []string {
 			cur = cur[:0]
 		}
 	}
-	var prev rune
-	for _, r := range s {
+	for i, r := range runes {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 			flush()
-			prev = 0
 			continue
 		}
-		// Split camelCase boundary (e.g. VerifyHMAC -> verify, hmac).
-		if prev != 0 && unicode.IsLower(prev) && unicode.IsUpper(r) {
-			flush()
+		if len(cur) > 0 {
+			prev := cur[len(cur)-1]
+			if unicode.IsLower(prev) && unicode.IsUpper(r) {
+				flush()
+			} else if unicode.IsUpper(prev) && unicode.IsUpper(r) && i+1 < len(runes) && unicode.IsLower(runes[i+1]) {
+				flush()
+			}
 		}
 		cur = append(cur, r)
-		prev = r
 	}
 	flush()
 	return out
 }
 
-func stemSimple(w string) string {
-	for _, suf := range []string{"ation", "ition", "ment", "ness", "ing", "ied", "ies", "ier", "ive", "ize", "ise", "ed", "er", "or", "ly", "es", "s"} {
-		if len(w) > len(suf)+2 && strings.HasSuffix(w, suf) {
-			return w[:len(w)-len(suf)]
+// normalizeForFTS preserves original identifiers while appending camelCase/snake_case
+// split parts so SQLite FTS5 (with porter unicode61) matches both exact symbols and
+// natural stemmed words.
+func normalizeForFTS(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	parts := splitCodeTokens(s)
+	if len(parts) == 0 {
+		return s
+	}
+	lower := strings.ToLower(s)
+	var extra []string
+	seen := map[string]bool{}
+	for _, p := range parts {
+		if len(p) < 2 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if !strings.Contains(" "+lower+" ", " "+p+" ") {
+			extra = append(extra, p)
 		}
 	}
-	return w
-}
-
-func addFeature(vec []float32, feat string, weight float32) {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(feat))
-	sum := h.Sum64()
-	idx := int(sum % uint64(len(vec)))
-	sign := float32(1)
-	if (sum>>63)&1 == 1 {
-		sign = -1
+	if len(extra) == 0 {
+		return s
 	}
-	vec[idx] += sign * weight
+	return s + " " + strings.Join(extra, " ")
 }
 
-func normalizeVec(vec []float32) {
+// BuildVectorDocument builds a field-weighted document string for TF-IDF / LSA vectorization
+// so titles (3x) and summaries (2x) outweigh verbose body text.
+func BuildVectorDocument(obj MemoryObject) string {
+	var b strings.Builder
+	for i := 0; i < 3; i++ {
+		b.WriteString(obj.Title)
+		b.WriteByte(' ')
+	}
+	for i := 0; i < 2; i++ {
+		b.WriteString(obj.Summary)
+		b.WriteByte(' ')
+	}
+	b.WriteString(obj.Scope)
+	b.WriteByte(' ')
+	b.WriteString(obj.Kind)
+	b.WriteByte(' ')
+	b.WriteString(obj.PathPrefix)
+	b.WriteByte(' ')
+	b.WriteString(obj.Body)
+	return b.String()
+}
+
+// VectorModel holds a fitted corpus TF-IDF + optional Truncated SVD (LSA) pipeline.
+type VectorModel struct {
+	Model     string
+	Dims      int
+	DocCount  int
+	EventID   int64
+	UpdatedAt int64
+
+	cv    *nlp.CountVectoriser
+	tfidf *nlp.TfidfTransformer
+	svd   *nlp.TruncatedSVD
+}
+
+// FitVectorModel fits a Snowball + TF-IDF (+ Truncated SVD / LSA when corpus >= 3 docs)
+// model over the provided active memories and returns normalized document vectors.
+func FitVectorModel(objs []MemoryObject, eventID int64) (*VectorModel, map[string][]float32, error) {
+	if len(objs) == 0 {
+		return nil, map[string][]float32{}, nil
+	}
+	docs := make([]string, len(objs))
+	for i, o := range objs {
+		docs[i] = BuildVectorDocument(o)
+	}
+	cv := nlp.NewCountVectoriser()
+	cv.Tokeniser = codeTokeniser{}
+	counts, err := cv.FitTransform(docs...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("count vectorise: %w", err)
+	}
+	if len(cv.Vocabulary) == 0 {
+		return nil, map[string][]float32{}, nil
+	}
+
+	tfidf := nlp.NewTfidfTransformer()
+	weighted, err := tfidf.FitTransform(counts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("tfidf fit: %w", err)
+	}
+
+	terms, ndocs := weighted.Dims()
+	outMat := weighted
+	modelName := VectorModelTFIDF
+	dims := terms
+	var svd *nlp.TruncatedSVD
+
+	if ndocs >= 3 && terms >= 3 {
+		k := int(math.Round(float64(ndocs) * 0.6))
+		if k < 2 {
+			k = 2
+		}
+		maxK := min(LSAMaxDims, min(terms-1, ndocs-1))
+		if k > maxK {
+			k = maxK
+		}
+		if k >= 2 {
+			candidate := nlp.NewTruncatedSVD(k)
+			if reduced, err := candidate.FitTransform(weighted); err == nil {
+				outMat = reduced
+				svd = candidate
+				modelName = VectorModelLSA
+				dims, _ = reduced.Dims()
+			}
+		}
+	}
+
+	vecs := make(map[string][]float32, ndocs)
+	for j, obj := range objs {
+		v := extractNormalizedCol(outMat, j, dims)
+		if len(v) > 0 {
+			vecs[obj.ID] = v
+		}
+	}
+
+	return &VectorModel{
+		Model:     modelName,
+		Dims:      dims,
+		DocCount:  ndocs,
+		EventID:   eventID,
+		UpdatedAt: 0,
+		cv:        cv,
+		tfidf:     tfidf,
+		svd:       svd,
+	}, vecs, nil
+}
+
+// TransformText projects a single query or document string into the fitted TF-IDF / LSA vector space.
+func (m *VectorModel) TransformText(text string) ([]float32, bool) {
+	if m == nil || m.cv == nil || m.tfidf == nil || len(m.cv.Vocabulary) == 0 {
+		return nil, false
+	}
+	toks := codeTokeniser{}.Tokenise(text)
+	matched := false
+	for _, tok := range toks {
+		if _, ok := m.cv.Vocabulary[tok]; ok {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil, false
+	}
+	counts, err := m.cv.Transform(text)
+	if err != nil {
+		return nil, false
+	}
+	weighted, err := m.tfidf.Transform(counts)
+	if err != nil {
+		return nil, false
+	}
+	outMat := weighted
+	if m.svd != nil {
+		reduced, err := m.svd.Transform(weighted)
+		if err != nil {
+			return nil, false
+		}
+		outMat = reduced
+	}
+	v := extractNormalizedCol(outMat, 0, m.Dims)
+	if len(v) == 0 {
+		return nil, false
+	}
+	return v, true
+}
+
+func extractNormalizedCol(m mat.Matrix, col, dims int) []float32 {
+	r, c := m.Dims()
+	if col < 0 || col >= c || r == 0 {
+		return nil
+	}
+	if dims <= 0 || dims > r {
+		dims = r
+	}
+	vec := make([]float32, dims)
 	var sum float64
-	for _, v := range vec {
-		sum += float64(v) * float64(v)
+	for i := 0; i < dims; i++ {
+		val := m.At(i, col)
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			val = 0
+		}
+		vec[i] = float32(val)
+		sum += val * val
 	}
-	if sum == 0 {
-		return
+	if sum <= 1e-12 {
+		return nil
 	}
 	inv := float32(1.0 / math.Sqrt(sum))
 	for i := range vec {
 		vec[i] *= inv
 	}
+	return vec
 }
 
-// EncodeVector serializes a float32 slice as compact little-endian bytes for SQLite BLOB storage.
+func saveVectorModelTx(tx *sql.Tx, m *VectorModel, updatedUnix int64) error {
+	if m == nil {
+		_, err := tx.Exec(`DELETE FROM memory_vector_models WHERE name = 'active'`)
+		return err
+	}
+	vocabJSON, err := json.Marshal(m.cv.Vocabulary)
+	if err != nil {
+		return fmt.Errorf("marshal vector vocabulary: %w", err)
+	}
+	var tfidfBuf bytes.Buffer
+	if err := m.tfidf.Save(&tfidfBuf); err != nil {
+		return fmt.Errorf("save tfidf model: %w", err)
+	}
+	var svdBuf bytes.Buffer
+	if m.svd != nil {
+		if err := m.svd.Save(&svdBuf); err != nil {
+			return fmt.Errorf("save svd model: %w", err)
+		}
+	}
+	svdBytes := svdBuf.Bytes()
+	if svdBytes == nil {
+		svdBytes = []byte{}
+	}
+	m.UpdatedAt = updatedUnix
+	_, err = tx.Exec(`
+		INSERT INTO memory_vector_models (name, model, dims, doc_count, vocab_json, tfidf_blob, svd_blob, event_id, updated_unix)
+		VALUES ('active', ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET
+			model = excluded.model,
+			dims = excluded.dims,
+			doc_count = excluded.doc_count,
+			vocab_json = excluded.vocab_json,
+			tfidf_blob = excluded.tfidf_blob,
+			svd_blob = excluded.svd_blob,
+			event_id = excluded.event_id,
+			updated_unix = excluded.updated_unix`,
+		m.Model, m.Dims, m.DocCount, vocabJSON, tfidfBuf.Bytes(), svdBytes, m.EventID, updatedUnix,
+	)
+	return err
+}
+
+func loadVectorModel(q queryer) (*VectorModel, error) {
+	var m VectorModel
+	var vocabJSON, tfidfBlob, svdBlob []byte
+	err := q.QueryRow(`
+		SELECT model, dims, doc_count, vocab_json, tfidf_blob, svd_blob, event_id, updated_unix
+		FROM memory_vector_models
+		WHERE name = 'active'`).Scan(
+		&m.Model, &m.Dims, &m.DocCount, &vocabJSON, &tfidfBlob, &svdBlob, &m.EventID, &m.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	vocab := map[string]int{}
+	if err := json.Unmarshal(vocabJSON, &vocab); err != nil {
+		return nil, fmt.Errorf("unmarshal vector vocabulary: %w", err)
+	}
+	cv := &nlp.CountVectoriser{
+		Vocabulary: vocab,
+		Tokeniser:  codeTokeniser{},
+	}
+	tfidf := nlp.NewTfidfTransformer()
+	if err := tfidf.Load(bytes.NewReader(tfidfBlob)); err != nil {
+		return nil, fmt.Errorf("load tfidf model: %w", err)
+	}
+	var svd *nlp.TruncatedSVD
+	if len(svdBlob) > 0 {
+		svd = nlp.NewTruncatedSVD(m.Dims)
+		if err := svd.Load(bytes.NewReader(svdBlob)); err != nil {
+			return nil, fmt.Errorf("load svd model: %w", err)
+		}
+	}
+	m.cv = cv
+	m.tfidf = tfidf
+	m.svd = svd
+	return &m, nil
+}
+
 func EncodeVector(vec []float32) []byte {
 	buf := make([]byte, len(vec)*4)
 	for i, v := range vec {
@@ -165,7 +386,6 @@ func EncodeVector(vec []float32) []byte {
 	return buf
 }
 
-// DecodeVector deserializes a float32 slice from SQLite BLOB storage.
 func DecodeVector(blob []byte) []float32 {
 	n := len(blob) / 4
 	out := make([]float32, n)
@@ -175,7 +395,6 @@ func DecodeVector(blob []byte) []float32 {
 	return out
 }
 
-// CosineSimilarity computes dot product of two L2-normalized vectors.
 func CosineSimilarity(a, b []float32) float64 {
 	if len(a) == 0 || len(a) != len(b) {
 		return 0

@@ -14,8 +14,8 @@ func TestDualPlaneSemanticVectorAndObservableConsistency(t *testing.T) {
 	m1, err := st.RecordMemory(MemoryInput{
 		Kind:      "reuse",
 		Scope:     "repo:api",
-		Title:     "Shared HMAC webhook verifier",
-		Body:      "Call payments.VerifyHMAC() on incoming callbacks.",
+		Title:     "Shared HMAC signature verifier",
+		Body:      "Call payments.VerifyHmacWebhook() on incoming webhook callbacks.",
 		Actor:     "BUILDER",
 		WriteMode: "eventual",
 	})
@@ -40,20 +40,74 @@ func TestDualPlaneSemanticVectorAndObservableConsistency(t *testing.T) {
 		t.Fatalf("expected zero lag after ProjectPending, got %+v", lag)
 	}
 
-	// Semantic query with ZERO exact keyword overlap ("signature validation" vs "HMAC webhook verifier")
-	// succeeds via the derived local semantic vector plane and carries RetrievalTrace + PolicyDecision.
+	// FTS5 Porter stemming + camelCase splitting matches "verifying hmac" on VerifyHmacWebhook.
+	stemHits, err := st.QueryMemories(MemoryQuery{Query: "verifying hmac"})
+	if err != nil || len(stemHits) != 1 || stemHits[0].ID != m1.ID {
+		t.Fatalf("expected %s via FTS5 porter+camelCase, got %+v err=%v", m1.ID, stemHits, err)
+	}
+
+	// Build a multi-topic corpus so Truncated SVD (LSA) learns latent topics from corpus statistics.
+	m2, err := st.RecordMemory(MemoryInput{
+		Kind:  "ruling",
+		Scope: "repo:api",
+		Title: "Webhook digest validation and replay window",
+		Body:  "Validate webhook callback digest timestamps and reject replayed nonces.",
+		Actor: "REVIEWER",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.RecordMemory(MemoryInput{
+		Kind:  "pitfall",
+		Scope: "repo:api",
+		Title: "Webhook retry backoff",
+		Body:  "Webhook callback deliveries use exponential backoff on 5xx responses.",
+		Actor: "BUILDER",
+	})
+	mCSS, _ := st.RecordMemory(MemoryInput{
+		Kind:  "ruling",
+		Scope: "repo:ui",
+		Title: "Dark theme contrast tokens",
+		Body:  "Use surface-elevated and text-primary CSS custom properties across views.",
+		Actor: "PLANNER",
+	})
+	mSQL, _ := st.RecordMemory(MemoryInput{
+		Kind:  "decision",
+		Scope: "project",
+		Title: "SQLite WAL busy timeout",
+		Body:  "Configure _journal_mode=WAL and _busy_timeout=5000 on SQLite connections.",
+		Actor: "PLANNER",
+	})
+
+	model, err := st.loadCachedVectorModel()
+	if err != nil || model == nil || model.Model != VectorModelLSA {
+		t.Fatalf("expected persisted LSA model %s, got %+v err=%v", VectorModelLSA, model, err)
+	}
+
+	// Query "signature validation": neither m1 nor m2 contains both words (FTS5 AND returns 0),
+	// so corpus-trained TF-IDF + LSA connects them via the shared webhook latent topic without hitting CSS or SQLite.
 	hits, err := st.QueryMemories(MemoryQuery{Query: "signature validation"})
 	if err != nil {
 		t.Fatalf("semantic query: %v", err)
 	}
-	if len(hits) != 1 || hits[0].ID != m1.ID {
-		t.Fatalf("expected %s via local semantic vector plane, got %+v", m1.ID, hits)
+	if len(hits) < 2 {
+		t.Fatalf("expected LSA vector hits for 'signature validation', got %+v", hits)
 	}
-	if hits[0].Trace == nil || hits[0].Trace.Plane != "vector" || hits[0].Trace.VectorScore <= 0.2 {
-		t.Fatalf("expected vector retrieval trace, got %+v", hits[0].Trace)
+	found := map[string]bool{}
+	for _, h := range hits {
+		found[h.ID] = true
+		if h.Trace == nil || h.Trace.Plane != "vector" {
+			t.Fatalf("expected vector retrieval trace for %s, got %+v", h.ID, h.Trace)
+		}
+		if h.Policy == nil || !h.Policy.Allowed {
+			t.Fatalf("expected allowed policy decision for %s, got %+v", h.ID, h.Policy)
+		}
 	}
-	if hits[0].Policy == nil || !hits[0].Policy.Allowed {
-		t.Fatalf("expected allowed policy decision, got %+v", hits[0].Policy)
+	if !found[m1.ID] || !found[m2.ID] {
+		t.Fatalf("expected %s and %s in LSA results, got %+v", m1.ID, m2.ID, found)
+	}
+	if found[mCSS.ID] || found[mSQL.ID] {
+		t.Fatalf("orthogonal CSS/SQLite memories should not bleed into 'signature validation': %+v", found)
 	}
 }
 

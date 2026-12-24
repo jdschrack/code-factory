@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -69,7 +70,9 @@ type Run struct {
 
 // Store wraps the SQLite WAL database backing channels, messages, sessions, and runs.
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	vecMu    sync.RWMutex
+	vecModel *VectorModel
 }
 
 func Now() string {
@@ -298,13 +301,25 @@ func (s *Store) migrate() error {
 			path_prefix,
 			title,
 			summary,
-			body
+			body,
+			tokenize = 'porter unicode61'
 		);`,
 		`CREATE TABLE IF NOT EXISTS memory_vectors (
 			object_id TEXT PRIMARY KEY REFERENCES memory_objects(id) ON DELETE CASCADE,
 			model TEXT NOT NULL,
 			dims INTEGER NOT NULL,
 			vector_blob BLOB NOT NULL,
+			event_id INTEGER NOT NULL DEFAULT 0,
+			updated_unix INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS memory_vector_models (
+			name TEXT PRIMARY KEY,
+			model TEXT NOT NULL,
+			dims INTEGER NOT NULL,
+			doc_count INTEGER NOT NULL DEFAULT 0,
+			vocab_json BLOB NOT NULL,
+			tfidf_blob BLOB NOT NULL,
+			svd_blob BLOB NOT NULL,
 			event_id INTEGER NOT NULL DEFAULT 0,
 			updated_unix INTEGER NOT NULL DEFAULT 0
 		);`,
@@ -342,6 +357,55 @@ func (s *Store) migrate() error {
 		if !exists {
 			if _, err := tx.Exec(upgrade.ddl); err != nil {
 				return fmt.Errorf("migrate sqlite: %w", err)
+			}
+		}
+	}
+	// Upgrade existing memory_fts virtual tables created without Porter stemming.
+	var ftsSQL string
+	if err := tx.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts'`).Scan(&ftsSQL); err == nil && ftsSQL != "" && !strings.Contains(strings.ToLower(ftsSQL), "porter") {
+		if _, err := tx.Exec(`DROP TABLE memory_fts`); err != nil {
+			return fmt.Errorf("drop legacy memory_fts: %w", err)
+		}
+		if _, err := tx.Exec(`
+			CREATE VIRTUAL TABLE memory_fts USING fts5(
+				object_id UNINDEXED,
+				scope,
+				kind,
+				path_prefix,
+				title,
+				summary,
+				body,
+				tokenize = 'porter unicode61'
+			)`); err != nil {
+			return fmt.Errorf("recreate porter memory_fts: %w", err)
+		}
+		rows, err := tx.Query(`
+			SELECT id, obj_type, kind, scope, path_prefix, title, summary, body,
+			       status, version, reinforce_count, created_by, COALESCE(NULLIF(owner, ''), created_by),
+			       COALESCE(NULLIF(visibility, ''), 'shared'), source_event_id,
+			       created_at, updated_at, last_used_at, updated_unix, valid_from_unix, valid_to_unix
+			FROM memory_objects WHERE status = 'active'`)
+		if err != nil {
+			return fmt.Errorf("select active memories for fts upgrade: %w", err)
+		}
+		var active []MemoryObject
+		for rows.Next() {
+			var o MemoryObject
+			if err := rows.Scan(
+				&o.ID, &o.ObjType, &o.Kind, &o.Scope, &o.PathPrefix, &o.Title, &o.Summary, &o.Body,
+				&o.Status, &o.Version, &o.ReinforceCount, &o.CreatedBy, &o.Owner,
+				&o.Visibility, &o.SourceEventID,
+				&o.CreatedAt, &o.UpdatedAt, &o.LastUsedAt, &o.UpdatedUnix, &o.ValidFromUnix, &o.ValidToUnix,
+			); err != nil {
+				rows.Close()
+				return err
+			}
+			active = append(active, o)
+		}
+		rows.Close()
+		for _, o := range active {
+			if err := upsertFTSTx(tx, o); err != nil {
+				return err
 			}
 		}
 	}

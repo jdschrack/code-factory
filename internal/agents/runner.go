@@ -666,6 +666,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 			ChannelName:  ch.Name,
 			IssueKey:     issueKey(ch.Name),
 			Branch:       ch.Branch,
+			Actor:        meta.Display,
 			RepoSlots:    Slots(),
 			ChangedPaths: changedPaths(m.factoryRoot, ch.Branch),
 			RoleKinds:    meta.DefaultRoleMemoryKinds(),
@@ -684,9 +685,11 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	} else {
 		deltas, latestMem, dErr := m.store.ListMemoryDeltasSince(sess.LastSeenMemoryEventID, crossChannelScopes(), ch.ID, 5)
 		if dErr == nil {
-			memDeltas = deltas
 			for _, mItem := range deltas {
-				injectedIDs = append(injectedIDs, mItem.ID)
+				if pol, pErr := m.store.EvaluateAccess(mItem.MemoryObject, meta.Display, "read", time.Now().Unix()); pErr == nil && pol.Allowed {
+					memDeltas = append(memDeltas, mItem)
+					injectedIDs = append(injectedIDs, mItem.ID)
+				}
 			}
 			if latestMem > newMemWatermark {
 				newMemWatermark = latestMem
@@ -716,7 +719,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	m.rulesMu.Unlock()
 
 	prompt := m.buildPrompt(meta, ch, rules, brief, memDeltas, task.TriggerMsgID, delta)
-	reply, newSessionID, tokens, runErr := m.invokeCLI(ctx, id, task.ChannelID, runID, ch.Name, ch.Branch, sess.SessionID, prompt)
+	reply, newSessionID, tokens, toolObs, runErr := m.invokeCLI(ctx, id, task.ChannelID, runID, ch.Name, ch.Branch, sess.SessionID, prompt)
 	_ = m.store.SetRunTokens(runID, tokens.input, tokens.cached, tokens.output)
 
 	if runErr != nil {
@@ -761,6 +764,30 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 		Branch:        ch.Branch,
 		LastHandoffBy: meta.Display,
 	}, meta.Display, "handoff", posted.ID, runID)
+	// Record causally linked inter-agent message & tool observation events in the append-only log.
+	msgPayload, _ := json.Marshal(map[string]any{"hop": task.Hop, "summary": truncateLine(reply, 240)})
+	msgEvID, _ := m.store.RecordRuntimeEvent(store.MemoryEvent{
+		EventType:   "message",
+		Actor:       meta.Display,
+		ChannelID:   ch.ID,
+		MessageID:   posted.ID,
+		RunID:       runID,
+		IssueKey:    issueKey(ch.Name),
+		PayloadJSON: string(msgPayload),
+	})
+	if len(toolObs) > 0 {
+		obsPayload, _ := json.Marshal(map[string]any{"actions": toolObs})
+		_, _ = m.store.RecordRuntimeEvent(store.MemoryEvent{
+			EventType:       "tool_result",
+			Actor:           meta.Display,
+			ChannelID:       ch.ID,
+			MessageID:       posted.ID,
+			RunID:           runID,
+			IssueKey:        issueKey(ch.Name),
+			CausedByEventID: msgEvID,
+			PayloadJSON:     string(obsPayload),
+		})
+	}
 	m.rulesMu.Lock()
 	m.rulesSent[rulesKey] = rulesStamp
 	m.rulesMu.Unlock()
@@ -894,7 +921,7 @@ func (m *Manager) sessionRules(meta AgentMeta, ch store.Channel) (text, stamp st
 	fmt.Fprintf(&b, "- To refer to a teammate without waking them, write the name without the @ sign: %s.\n", teammates(""))
 	b.WriteString(handOffRule(meta))
 	fmt.Fprintf(&b, "- Issues: the board is built in. Run `factory issue help` for the commands; `factory issue show <key>` prints an issue with its comments. Before you hand off, comment what you did on the story's issue with `factory issue comment <key> <text>`. Statuses, in order: %s.\n", strings.Join(Statuses, ", "))
-	b.WriteString("- Memory: run `factory memory help` for cross-story memory. Use `factory memory query <terms>` or `show <MEM-ID>` for details, and `record`/`supersede` reusable helpers (`reuse`), rulings (`ruling`), pitfalls (`pitfall`), or decisions (`decision`) so future stories do not duplicate work.\n")
+	b.WriteString("- Memory: run `factory memory help` for cross-story memory. Use `factory memory query <terms>` or `show <MEM-ID>` (supports `--as-of` history) for details; use `record`/`update`/`supersede`/`compress` for reusable helpers (`reuse`), rulings (`ruling`), pitfalls (`pitfall`), or decisions (`decision`), and `share`/`revoke` for restricted sharing contracts.\n")
 	fmt.Fprintf(&b, "- Keep the work moving until the story is done: never end a turn on a story without either a hand-off, a direct question for %s, or a statement that the story is finished. Stop for %s only when you need their decision.\n", Sponsor, Sponsor)
 	if ch.Branch != "" && len(Repos) > 0 {
 		fmt.Fprintf(&b, "- Gates: from the factory root run `factory gates %s`. It runs the gates of each changed worktree once per tree state and replays the stored result while the tree is unchanged, so quote its result lines as your evidence.\n", ch.Branch)
@@ -1191,7 +1218,7 @@ func buildGenericCLIArgs(spec CLISpec, addDirs []string, sessionID, model, branc
 
 type tokenUsage struct{ input, cached, output int64 }
 
-func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID int64, chName, branch, sessionID, prompt string) (string, string, tokenUsage, error) {
+func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID int64, chName, branch, sessionID, prompt string) (string, string, tokenUsage, []string, error) {
 	meta := Registry[id]
 	bin := meta.Binary()
 	protocol := meta.EffectiveProtocol()
@@ -1201,7 +1228,7 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 	if protocol == "codex" {
 		f, err := os.CreateTemp("", "codex-last-*.txt")
 		if err != nil {
-			return "", sessionID, tokenUsage{}, err
+			return "", sessionID, tokenUsage{}, nil, err
 		}
 		codexOutFile = f.Name()
 		_ = f.Close()
@@ -1225,14 +1252,14 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 	if protocol == "codex" {
 		userHome, err := os.UserHomeDir()
 		if err != nil {
-			return "", sessionID, tokenUsage{}, err
+			return "", sessionID, tokenUsage{}, nil, err
 		}
 		codexHome, err := factoryCodexHome(m.factoryRoot)
 		if err != nil {
-			return "", sessionID, tokenUsage{}, fmt.Errorf("codex home: %w", err)
+			return "", sessionID, tokenUsage{}, nil, fmt.Errorf("codex home: %w", err)
 		}
 		if err := prepareCodexHome(filepath.Join(userHome, ".codex"), codexHome); err != nil {
-			return "", sessionID, tokenUsage{}, fmt.Errorf("prepare codex home: %w", err)
+			return "", sessionID, tokenUsage{}, nil, fmt.Errorf("prepare codex home: %w", err)
 		}
 		cmd.Env = append(os.Environ(), "CODEX_HOME="+codexHome)
 	}
@@ -1258,12 +1285,14 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 	cmd.Stdout, cmd.Stderr = stdoutW, stderrW
 
 	if err := cmd.Start(); err != nil {
-		return "", sessionID, tokenUsage{}, fmt.Errorf("start %s: %w", bin, err)
+		return "", sessionID, tokenUsage{}, nil, fmt.Errorf("start %s: %w", bin, err)
 	}
 
 	var parsed parseAccumulator
 	parsed.sessionID = sessionID
 	var stderrLines []string
+	var toolObs []string
+	var obsMu sync.Mutex
 	var scanWG sync.WaitGroup
 
 	scanWG.Add(2)
@@ -1272,6 +1301,13 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 		scanStream(stdout, func(line string) {
 			action, note := parsed.consume(protocol, line)
 			m.recordActivity(id, channelID, chName, action, note)
+			if note != "" {
+				obsMu.Lock()
+				if len(toolObs) < 20 {
+					toolObs = append(toolObs, truncateLine(note, 140))
+				}
+				obsMu.Unlock()
+			}
 		})
 	}()
 	go func() {
@@ -1305,9 +1341,9 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 		if len(stderrLines) > 0 {
 			errMsg = fmt.Sprintf("%v: %s", waitErr, strings.Join(stderrLines, " | "))
 		}
-		return reply, parsed.sessionID, parsed.tokens, fmt.Errorf("%s", errMsg)
+		return reply, parsed.sessionID, parsed.tokens, toolObs, fmt.Errorf("%s", errMsg)
 	}
-	return reply, parsed.sessionID, parsed.tokens, nil
+	return reply, parsed.sessionID, parsed.tokens, toolObs, nil
 }
 
 func (m *Manager) recordActivity(id AgentID, channelID int64, chName, action, note string) {

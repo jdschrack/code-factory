@@ -15,12 +15,17 @@ import (
 )
 
 var (
-	ErrNoMemory       = errors.New("no memory with that ID")
-	MemoryObjectTypes = []string{"memory", "artifact"}
-	MemoryKinds       = []string{"reuse", "ruling", "pitfall", "decision", "gate_log", "diff"}
-	MemoryStatuses    = []string{"active", "superseded", "archived", "quarantined"}
-	MemoryActions     = []string{"reinforce", "archive", "quarantine", "activate"}
-	MemoryRelTypes    = []string{"supersedes", "derived_from", "applies_to", "contradicts"}
+	ErrNoMemory        = errors.New("no memory with that ID")
+	ErrAccessDenied    = errors.New("access denied by memory policy")
+	MemoryObjectTypes  = []string{"memory", "artifact"}
+	MemoryKinds        = []string{"reuse", "ruling", "pitfall", "decision", "gate_log", "diff", "trace"}
+	MemoryStatuses     = []string{"active", "superseded", "archived", "quarantined"}
+	MemoryActions      = []string{"reinforce", "archive", "quarantine", "activate"}
+	MemoryRelTypes     = []string{"supersedes", "derived_from", "applies_to", "contradicts"}
+	MemoryVisibilities = []string{"shared", "restricted", "private"}
+	MemoryWriteModes   = []string{"strict", "bounded", "eventual"}
+	GrantPermissions   = []string{"read", "write", "supersede"}
+	GrantTargetTypes   = []string{"object", "scope"}
 )
 
 const (
@@ -60,24 +65,30 @@ type MemoryObject struct {
 	Version        int    `json:"version"`
 	ReinforceCount int    `json:"reinforce_count"`
 	CreatedBy      string `json:"created_by"`
+	Owner          string `json:"owner"`
+	Visibility     string `json:"visibility"`
 	SourceEventID  int64  `json:"source_event_id"`
 	CreatedAt      string `json:"created_at"`
 	UpdatedAt      string `json:"updated_at"`
 	LastUsedAt     string `json:"last_used_at"`
 	UpdatedUnix    int64  `json:"-"`
+	ValidFromUnix  int64  `json:"valid_from_unix,omitempty"`
+	ValidToUnix    int64  `json:"valid_to_unix,omitempty"`
 }
 
 // MemoryVersion is an immutable historical snapshot of a memory object.
 type MemoryVersion struct {
-	ObjectID  string `json:"object_id"`
-	Version   int    `json:"version"`
-	Title     string `json:"title"`
-	Summary   string `json:"summary"`
-	Body      string `json:"body"`
-	Actor     string `json:"actor"`
-	Reason    string `json:"reason,omitempty"`
-	EventID   int64  `json:"event_id"`
-	CreatedAt string `json:"created_at"`
+	ObjectID      string `json:"object_id"`
+	Version       int    `json:"version"`
+	Title         string `json:"title"`
+	Summary       string `json:"summary"`
+	Body          string `json:"body"`
+	Actor         string `json:"actor"`
+	Reason        string `json:"reason,omitempty"`
+	EventID       int64  `json:"event_id"`
+	CreatedAt     string `json:"created_at"`
+	ValidFromUnix int64  `json:"valid_from_unix,omitempty"`
+	ValidToUnix   int64  `json:"valid_to_unix,omitempty"`
 }
 
 // MemoryRelation links two memory objects with a typed causal edge.
@@ -124,17 +135,40 @@ func (p MemoryProvenance) Citation() string {
 	return strings.Join(parts, " ")
 }
 
-// MemoryEvidence is a hydrated canonical object bundled with provenance and edges.
+// PolicyDecision explains why an actor was allowed or denied access to a canonical object.
+type PolicyDecision struct {
+	Allowed    bool   `json:"allowed"`
+	Actor      string `json:"actor,omitempty"`
+	Permission string `json:"permission,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	Visibility string `json:"visibility,omitempty"`
+	GrantID    string `json:"grant_id,omitempty"`
+	Reason     string `json:"reason"`
+}
+
+// RetrievalTrace records which retrieval plane surfaced a candidate, projection lag, and temporal hydration.
+type RetrievalTrace struct {
+	Plane           string  `json:"plane"` // canonical | fts | vector | fts+vector
+	LexicalRank     int     `json:"lexical_rank,omitempty"`
+	VectorScore     float64 `json:"vector_score,omitempty"`
+	ProjectionLag   int64   `json:"projection_lag"`
+	AsOfUnix        int64   `json:"as_of_unix,omitempty"`
+	HydratedVersion int     `json:"hydrated_version"`
+}
+
+// MemoryEvidence is a hydrated canonical object bundled with provenance, edges, policy, and retrieval trace.
 type MemoryEvidence struct {
 	MemoryObject
 	Provenance   MemoryProvenance `json:"provenance"`
+	Policy       *PolicyDecision  `json:"policy,omitempty"`
+	Trace        *RetrievalTrace  `json:"trace,omitempty"`
 	Supersedes   []string         `json:"supersedes,omitempty"`
 	SupersededBy string           `json:"superseded_by,omitempty"`
 	Relations    []MemoryRelation `json:"relations,omitempty"`
 	Versions     []MemoryVersion  `json:"versions,omitempty"`
 }
 
-// MemoryInput carries fields for recording or superseding a memory object.
+// MemoryInput carries fields for recording, updating, or superseding a memory or artifact object.
 type MemoryInput struct {
 	ObjType    string
 	Kind       string
@@ -144,6 +178,9 @@ type MemoryInput struct {
 	Summary    string
 	Body       string
 	Actor      string
+	Owner      string
+	Visibility string // shared (default) | restricted | private
+	WriteMode  string // strict (default) | bounded | eventual
 	ChannelID  int64
 	MessageID  int64
 	RunID      int64
@@ -151,7 +188,7 @@ type MemoryInput struct {
 	CommitSHA  string
 }
 
-// MemoryQuery controls filtered and/or full-text memory retrieval.
+// MemoryQuery controls filtered, hybrid lexical+semantic, temporal, and policy-aware retrieval.
 type MemoryQuery struct {
 	Query          string
 	Scopes         []string
@@ -159,6 +196,8 @@ type MemoryQuery struct {
 	ObjType        string
 	Status         string // default: "active" unless IncludeHistory is true
 	PathPrefix     string
+	Actor          string // caller for collaboration access checks ("" = sponsor/unrestricted)
+	AsOfUnix       int64  // optional point-in-time temporal validity timestamp
 	IncludeHistory bool
 	Limit          int
 }
@@ -184,6 +223,7 @@ type BriefOptions struct {
 	ChannelName  string
 	IssueKey     string
 	Branch       string
+	Actor        string
 	RepoSlots    []string
 	ChangedPaths []string
 	RoleKinds    []string
@@ -275,6 +315,24 @@ func normalizeMemoryInput(in *MemoryInput) error {
 	if in.Actor == "" {
 		in.Actor = "SYSTEM"
 	}
+	in.Owner = strings.TrimSpace(in.Owner)
+	if in.Owner == "" {
+		in.Owner = in.Actor
+	}
+	if in.Visibility == "" {
+		in.Visibility = "shared"
+	}
+	in.Visibility = strings.ToLower(strings.TrimSpace(in.Visibility))
+	if !slices.Contains(MemoryVisibilities, in.Visibility) {
+		return fmt.Errorf("visibility must be one of: %s", strings.Join(MemoryVisibilities, ", "))
+	}
+	if in.WriteMode == "" {
+		in.WriteMode = "strict"
+	}
+	in.WriteMode = strings.ToLower(strings.TrimSpace(in.WriteMode))
+	if !slices.Contains(MemoryWriteModes, in.WriteMode) {
+		return fmt.Errorf("write_mode must be one of: %s", strings.Join(MemoryWriteModes, ", "))
+	}
 	in.IssueKey = strings.ToUpper(strings.TrimSpace(in.IssueKey))
 	in.CommitSHA = strings.TrimSpace(in.CommitSHA)
 	return nil
@@ -357,6 +415,8 @@ func recordMemoryTx(tx *sql.Tx, in MemoryInput, causedBy int64, eventType, reaso
 		"title":       in.Title,
 		"summary":     in.Summary,
 		"body":        in.Body,
+		"owner":       in.Owner,
+		"visibility":  in.Visibility,
 		"reason":      reason,
 	})
 	eventID, err := insertEventTx(tx, MemoryEvent{
@@ -389,31 +449,38 @@ func recordMemoryTx(tx *sql.Tx, in MemoryInput, causedBy int64, eventType, reaso
 		Status:        "active",
 		Version:       1,
 		CreatedBy:     in.Actor,
+		Owner:         in.Owner,
+		Visibility:    in.Visibility,
 		SourceEventID: eventID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 		LastUsedAt:    now,
 		UpdatedUnix:   unix,
+		ValidFromUnix: unix,
+		ValidToUnix:   0,
 	}
 	if _, err := tx.Exec(`
 		INSERT INTO memory_objects
-			(id, seq, obj_type, kind, scope, path_prefix, title, summary, body, status, version, reinforce_count, created_by, source_event_id, created_at, updated_at, last_used_at, updated_unix)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+			(id, seq, obj_type, kind, scope, path_prefix, title, summary, body, status, version, reinforce_count, created_by, owner, visibility, source_event_id, created_at, updated_at, last_used_at, updated_unix, valid_from_unix, valid_to_unix)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 		obj.ID, seq, obj.ObjType, obj.Kind, obj.Scope, obj.PathPrefix,
 		obj.Title, obj.Summary, obj.Body, obj.Status, obj.Version,
-		obj.CreatedBy, obj.SourceEventID, obj.CreatedAt, obj.UpdatedAt, obj.LastUsedAt, obj.UpdatedUnix,
+		obj.CreatedBy, obj.Owner, obj.Visibility, obj.SourceEventID,
+		obj.CreatedAt, obj.UpdatedAt, obj.LastUsedAt, obj.UpdatedUnix, obj.ValidFromUnix,
 	); err != nil {
 		return MemoryObject{}, fmt.Errorf("insert memory object: %w", err)
 	}
 	if _, err := tx.Exec(`
-		INSERT INTO memory_versions (object_id, version, title, summary, body, actor, reason, event_id, created_at)
-		VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`,
-		obj.ID, obj.Title, obj.Summary, obj.Body, in.Actor, reason, eventID, now,
+		INSERT INTO memory_versions (object_id, version, title, summary, body, actor, reason, event_id, created_at, valid_from_unix, valid_to_unix)
+		VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		obj.ID, obj.Title, obj.Summary, obj.Body, in.Actor, reason, eventID, now, unix,
 	); err != nil {
 		return MemoryObject{}, fmt.Errorf("insert memory version: %w", err)
 	}
-	if err := upsertFTSTx(tx, obj); err != nil {
-		return MemoryObject{}, err
+	if in.WriteMode == "" || in.WriteMode == "strict" {
+		if err := projectObjectTx(tx, obj, eventID); err != nil {
+			return MemoryObject{}, err
+		}
 	}
 	return obj, nil
 }
@@ -458,12 +525,15 @@ func (s *Store) SupersedeMemory(oldID string, in MemoryInput, reason string) (Me
 		return MemoryEvidence{}, err
 	}
 	now, unix := Now(), time.Now().Unix()
-	if _, err := tx.Exec(`UPDATE memory_objects SET status = 'superseded', updated_at = ?, updated_unix = ? WHERE id = ?`, now, unix, old.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE memory_objects SET status = 'superseded', updated_at = ?, updated_unix = ?, valid_to_unix = ? WHERE id = ?`, now, unix, unix, old.ID); err != nil {
 		return MemoryObjectToErr(err)
 	}
+	_, _ = tx.Exec(`UPDATE memory_versions SET valid_to_unix = ? WHERE object_id = ? AND valid_to_unix = 0`, unix, old.ID)
 	old.Status = "superseded"
-	if err := upsertFTSTx(tx, old); err != nil {
-		return MemoryEvidence{}, err
+	if in.WriteMode == "" || in.WriteMode == "strict" {
+		if err := projectObjectTx(tx, old, replacement.SourceEventID); err != nil {
+			return MemoryEvidence{}, err
+		}
 	}
 	if _, err := tx.Exec(
 		`INSERT OR IGNORE INTO memory_relations (from_id, to_id, rel_type, created_at) VALUES (?, ?, 'supersedes', ?)`,
@@ -505,7 +575,7 @@ func (s *Store) SetMemoryLifecycle(id, action, actor, reason string) (MemoryObje
 		"action": action,
 		"reason": strings.TrimSpace(reason),
 	})
-	if _, err := insertEventTx(tx, MemoryEvent{
+	evID, err := insertEventTx(tx, MemoryEvent{
 		EventType:       "lifecycle",
 		Actor:           actor,
 		ObjectID:        obj.ID,
@@ -513,7 +583,8 @@ func (s *Store) SetMemoryLifecycle(id, action, actor, reason string) (MemoryObje
 		PayloadJSON:     string(payload),
 		CreatedAt:       now,
 		CreatedUnix:     unix,
-	}); err != nil {
+	})
+	if err != nil {
 		return MemoryObject{}, err
 	}
 
@@ -531,21 +602,24 @@ func (s *Store) SetMemoryLifecycle(id, action, actor, reason string) (MemoryObje
 		}
 	case "archive":
 		obj.Status = "archived"
+		obj.ValidToUnix = unix
 	case "quarantine":
 		obj.Status = "quarantined"
+		obj.ValidToUnix = unix
 	case "activate":
 		obj.Status = "active"
+		obj.ValidToUnix = 0
 	}
 	if action != "reinforce" {
 		obj.UpdatedAt = now
 		obj.UpdatedUnix = unix
 		if _, err := tx.Exec(
-			`UPDATE memory_objects SET status = ?, updated_at = ?, updated_unix = ? WHERE id = ?`,
-			obj.Status, obj.UpdatedAt, obj.UpdatedUnix, obj.ID,
+			`UPDATE memory_objects SET status = ?, updated_at = ?, updated_unix = ?, valid_to_unix = ? WHERE id = ?`,
+			obj.Status, obj.UpdatedAt, obj.UpdatedUnix, obj.ValidToUnix, obj.ID,
 		); err != nil {
 			return MemoryObject{}, err
 		}
-		if err := upsertFTSTx(tx, obj); err != nil {
+		if err := projectObjectTx(tx, obj, evID); err != nil {
 			return MemoryObject{}, err
 		}
 	}
@@ -582,13 +656,15 @@ func getMemoryObject(q queryer, id string) (MemoryObject, error) {
 	var o MemoryObject
 	err := q.QueryRow(`
 		SELECT id, obj_type, kind, scope, path_prefix, title, summary, body,
-		       status, version, reinforce_count, created_by, source_event_id,
-		       created_at, updated_at, last_used_at, updated_unix
+		       status, version, reinforce_count, created_by, COALESCE(NULLIF(owner, ''), created_by),
+		       COALESCE(NULLIF(visibility, ''), 'shared'), source_event_id,
+		       created_at, updated_at, last_used_at, updated_unix, valid_from_unix, valid_to_unix
 		FROM memory_objects
 		WHERE id = ? COLLATE NOCASE`, strings.TrimSpace(id)).Scan(
 		&o.ID, &o.ObjType, &o.Kind, &o.Scope, &o.PathPrefix, &o.Title, &o.Summary, &o.Body,
-		&o.Status, &o.Version, &o.ReinforceCount, &o.CreatedBy, &o.SourceEventID,
-		&o.CreatedAt, &o.UpdatedAt, &o.LastUsedAt, &o.UpdatedUnix,
+		&o.Status, &o.Version, &o.ReinforceCount, &o.CreatedBy, &o.Owner,
+		&o.Visibility, &o.SourceEventID,
+		&o.CreatedAt, &o.UpdatedAt, &o.LastUsedAt, &o.UpdatedUnix, &o.ValidFromUnix, &o.ValidToUnix,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, fmt.Errorf("%w: %s", ErrNoMemory, id)
@@ -596,13 +672,9 @@ func getMemoryObject(q queryer, id string) (MemoryObject, error) {
 	return o, err
 }
 
-// GetMemory hydrates a single canonical memory object with provenance, relations, and optional version history.
+// GetMemory hydrates a single canonical memory object with provenance, relations, policy, and optional version history.
 func (s *Store) GetMemory(id string, includeHistory bool) (MemoryEvidence, error) {
-	obj, err := getMemoryObject(s.db, id)
-	if err != nil {
-		return MemoryEvidence{}, err
-	}
-	return s.hydrateMemory(obj, includeHistory)
+	return s.GetMemoryAt(id, "", includeHistory, 0)
 }
 
 func (s *Store) hydrateMemory(obj MemoryObject, includeHistory bool) (MemoryEvidence, error) {
@@ -649,7 +721,7 @@ func (s *Store) hydrateMemory(obj MemoryObject, includeHistory bool) (MemoryEvid
 
 	if includeHistory {
 		vrows, err := s.db.Query(`
-			SELECT object_id, version, title, summary, body, actor, reason, event_id, created_at
+			SELECT object_id, version, title, summary, body, actor, reason, event_id, created_at, valid_from_unix, valid_to_unix
 			FROM memory_versions
 			WHERE object_id = ?
 			ORDER BY version DESC`, obj.ID)
@@ -659,7 +731,7 @@ func (s *Store) hydrateMemory(obj MemoryObject, includeHistory bool) (MemoryEvid
 		defer vrows.Close()
 		for vrows.Next() {
 			var v MemoryVersion
-			if err := vrows.Scan(&v.ObjectID, &v.Version, &v.Title, &v.Summary, &v.Body, &v.Actor, &v.Reason, &v.EventID, &v.CreatedAt); err != nil {
+			if err := vrows.Scan(&v.ObjectID, &v.Version, &v.Title, &v.Summary, &v.Body, &v.Actor, &v.Reason, &v.EventID, &v.CreatedAt, &v.ValidFromUnix, &v.ValidToUnix); err != nil {
 				return ev, err
 			}
 			ev.Versions = append(ev.Versions, v)
@@ -686,116 +758,6 @@ func buildFTSQuery(raw string) string {
 		quoted = append(quoted, `"`+strings.ReplaceAll(f, `"`, `""`)+`"`)
 	}
 	return strings.Join(quoted, " ")
-}
-
-// QueryMemories runs FTS5 candidate retrieval (when Query is set) and hydrates canonical objects with filters.
-func (s *Store) QueryMemories(q MemoryQuery) ([]MemoryEvidence, error) {
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	var where []string
-	var args []any
-
-	if q.Status != "" {
-		where = append(where, "m.status = ?")
-		args = append(args, q.Status)
-	} else if !q.IncludeHistory {
-		where = append(where, "m.status = 'active'")
-	}
-	if q.ObjType != "" {
-		where = append(where, "m.obj_type = ?")
-		args = append(args, q.ObjType)
-	}
-	if len(q.Scopes) > 0 {
-		placeholders := make([]string, len(q.Scopes))
-		for i, sc := range q.Scopes {
-			placeholders[i] = "?"
-			args = append(args, sc)
-		}
-		where = append(where, "m.scope IN ("+strings.Join(placeholders, ",")+")")
-	}
-	if len(q.Kinds) > 0 {
-		placeholders := make([]string, len(q.Kinds))
-		for i, k := range q.Kinds {
-			placeholders[i] = "?"
-			args = append(args, k)
-		}
-		where = append(where, "m.kind IN ("+strings.Join(placeholders, ",")+")")
-	}
-	if p := strings.TrimPrefix(strings.TrimSpace(q.PathPrefix), "./"); p != "" {
-		where = append(where, "(m.path_prefix = '' OR ? LIKE m.path_prefix || '%' OR m.path_prefix LIKE ? || '%')")
-		args = append(args, p, p)
-	}
-
-	fts := buildFTSQuery(q.Query)
-	var sqlText string
-	if fts != "" && !q.IncludeHistory && (q.Status == "" || q.Status == "active") {
-		where = append([]string{"memory_fts MATCH ?"}, where...)
-		args = append([]any{fts}, args...)
-		sqlText = `
-			SELECT m.id, m.obj_type, m.kind, m.scope, m.path_prefix, m.title, m.summary, m.body,
-			       m.status, m.version, m.reinforce_count, m.created_by, m.source_event_id,
-			       m.created_at, m.updated_at, m.last_used_at, m.updated_unix
-			FROM memory_fts
-			JOIN memory_objects m ON m.id = memory_fts.object_id
-			WHERE ` + strings.Join(where, " AND ") + `
-			ORDER BY bm25(memory_fts), m.reinforce_count DESC, m.seq DESC
-			LIMIT ?`
-		args = append(args, limit)
-	} else {
-		if text := strings.TrimSpace(q.Query); text != "" {
-			like := "%" + strings.ToLower(text) + "%"
-			where = append(where, "(LOWER(m.title) LIKE ? OR LOWER(m.summary) LIKE ? OR LOWER(m.body) LIKE ? OR LOWER(m.path_prefix) LIKE ?)")
-			args = append(args, like, like, like, like)
-		}
-		clause := ""
-		if len(where) > 0 {
-			clause = "WHERE " + strings.Join(where, " AND ")
-		}
-		sqlText = `
-			SELECT m.id, m.obj_type, m.kind, m.scope, m.path_prefix, m.title, m.summary, m.body,
-			       m.status, m.version, m.reinforce_count, m.created_by, m.source_event_id,
-			       m.created_at, m.updated_at, m.last_used_at, m.updated_unix
-			FROM memory_objects m
-			` + clause + `
-			ORDER BY m.reinforce_count DESC, m.seq DESC
-			LIMIT ?`
-		args = append(args, limit)
-	}
-
-	rows, err := s.db.Query(sqlText, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query memories: %w", err)
-	}
-	var objs []MemoryObject
-	for rows.Next() {
-		var o MemoryObject
-		if err := rows.Scan(
-			&o.ID, &o.ObjType, &o.Kind, &o.Scope, &o.PathPrefix, &o.Title, &o.Summary, &o.Body,
-			&o.Status, &o.Version, &o.ReinforceCount, &o.CreatedBy, &o.SourceEventID,
-			&o.CreatedAt, &o.UpdatedAt, &o.LastUsedAt, &o.UpdatedUnix,
-		); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		objs = append(objs, o)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-
-	out := make([]MemoryEvidence, 0, len(objs))
-	for _, o := range objs {
-		ev, err := s.hydrateMemory(o, false)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ev)
-	}
-	return out, nil
 }
 
 // LatestMemoryEventID returns the highest memory_events.id currently persisted (0 when empty).
@@ -828,8 +790,9 @@ func (s *Store) ListMemoryDeltasSince(afterEventID int64, scopes []string, exclu
 
 	rows, err := s.db.Query(`
 		SELECT m.id, m.obj_type, m.kind, m.scope, m.path_prefix, m.title, m.summary, m.body,
-		       m.status, m.version, m.reinforce_count, m.created_by, m.source_event_id,
-		       m.created_at, m.updated_at, m.last_used_at, m.updated_unix
+		       m.status, m.version, m.reinforce_count, m.created_by, COALESCE(NULLIF(m.owner, ''), m.created_by),
+		       COALESCE(NULLIF(m.visibility, ''), 'shared'), m.source_event_id,
+		       m.created_at, m.updated_at, m.last_used_at, m.updated_unix, m.valid_from_unix, m.valid_to_unix
 		FROM memory_objects m
 		JOIN memory_events e ON e.id = m.source_event_id
 		WHERE m.status = 'active'
@@ -847,8 +810,9 @@ func (s *Store) ListMemoryDeltasSince(afterEventID int64, scopes []string, exclu
 		var o MemoryObject
 		if err := rows.Scan(
 			&o.ID, &o.ObjType, &o.Kind, &o.Scope, &o.PathPrefix, &o.Title, &o.Summary, &o.Body,
-			&o.Status, &o.Version, &o.ReinforceCount, &o.CreatedBy, &o.SourceEventID,
-			&o.CreatedAt, &o.UpdatedAt, &o.LastUsedAt, &o.UpdatedUnix,
+			&o.Status, &o.Version, &o.ReinforceCount, &o.CreatedBy, &o.Owner,
+			&o.Visibility, &o.SourceEventID,
+			&o.CreatedAt, &o.UpdatedAt, &o.LastUsedAt, &o.UpdatedUnix, &o.ValidFromUnix, &o.ValidToUnix,
 		); err != nil {
 			rows.Close()
 			return nil, latest, err
@@ -1096,6 +1060,7 @@ func (s *Store) SelectBrief(opts BriefOptions) (MemoryBrief, error) {
 		ObjType: "memory",
 		Status:  "active",
 		Scopes:  allowedScopes,
+		Actor:   opts.Actor,
 		Limit:   200,
 	})
 	if err != nil {
@@ -1179,32 +1144,6 @@ func matchesAnyPath(prefix string, paths []string) bool {
 		}
 	}
 	return false
-}
-
-// RebuildMemoryIndex drops and rebuilds the derived memory_fts projection from canonical memory_objects.
-func (s *Store) RebuildMemoryIndex() (int, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.Exec(`DELETE FROM memory_fts`); err != nil {
-		return 0, fmt.Errorf("clear memory_fts: %w", err)
-	}
-	res, err := tx.Exec(`
-		INSERT INTO memory_fts (object_id, scope, kind, path_prefix, title, summary, body)
-		SELECT id, scope, kind, path_prefix, title, summary, body
-		FROM memory_objects
-		WHERE status = 'active'`)
-	if err != nil {
-		return 0, fmt.Errorf("rebuild memory_fts: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(n), nil
 }
 
 // ExportMemories writes active and historical canonical memory objects + provenance as JSONL for portability.

@@ -62,6 +62,10 @@ func runGates(args []string, root, dbPath string, out io.Writer) error {
 		return err
 	}
 	found, failed := false, false
+	type gateArtifact struct {
+		slot, tree, cmd, status, logPath string
+	}
+	var artifacts []gateArtifact
 	var summaryParts []string
 	for _, repo := range agents.Repos {
 		dir := filepath.Join(root, "worktrees", branch, repo.Slot)
@@ -81,7 +85,8 @@ func runGates(args []string, root, dbPath string, out io.Writer) error {
 			fmt.Fprintf(out, "SKIP %s: no gates configured\n", repo.Slot)
 			continue
 		}
-		passed, err := gate(repo, dir, tree, filepath.Join(results, repo.Slot+"-"+tree), out)
+		resultPath := filepath.Join(results, repo.Slot+"-"+tree)
+		passed, err := gate(repo, dir, tree, resultPath, out)
 		if err != nil {
 			return err
 		}
@@ -89,26 +94,46 @@ func runGates(args []string, root, dbPath string, out io.Writer) error {
 		if len(short) > 8 {
 			short = short[:8]
 		}
-		if passed {
-			summaryParts = append(summaryParts, fmt.Sprintf("PASS %s@%s", repo.Slot, short))
-		} else {
-			summaryParts = append(summaryParts, fmt.Sprintf("FAIL %s@%s", repo.Slot, short))
+		status := "PASS"
+		logPath := resultPath
+		if !passed {
+			status = "FAIL"
+			logPath = resultPath + ".log"
 		}
+		summaryParts = append(summaryParts, fmt.Sprintf("%s %s@%s", status, repo.Slot, short))
+		artifacts = append(artifacts, gateArtifact{slot: repo.Slot, tree: tree, cmd: repo.Gates, status: status, logPath: logPath})
 		failed = failed || !passed
 	}
 	if len(summaryParts) > 0 && dbPath != "" {
 		if _, err := os.Stat(dbPath); err == nil {
 			if st, err := store.Open(dbPath); err == nil {
-				if chID, ok, err := st.ChannelIDByBranch(branch); err == nil && ok {
-					who := os.Getenv("FACTORY_AGENT")
-					if who == "" {
-						who = agents.Sponsor
-					}
+				who := os.Getenv("FACTORY_AGENT")
+				if who == "" {
+					who = agents.Sponsor
+				}
+				chID, hasCh, _ := st.ChannelIDByBranch(branch)
+				if hasCh {
 					_, _ = st.UpsertWorkState(store.WorkState{
 						ChannelID:       chID,
 						Branch:          branch,
 						LastGateSummary: strings.Join(summaryParts, "; "),
 					}, strings.ToUpper(who), "gate", 0, 0)
+				}
+				// Materialize each gate execution as a typed canonical artifact object.
+				for _, a := range artifacts {
+					short := a.tree
+					if len(short) > 12 {
+						short = short[:12]
+					}
+					_, _ = st.RecordArtifact(store.MemoryInput{
+						Kind:      "gate_log",
+						Scope:     "repo:" + a.slot,
+						Title:     fmt.Sprintf("%s %s@%s", a.status, a.slot, short),
+						Body:      fmt.Sprintf("status: %s\nbranch: %s\ntree: %s\ncommand: %s\nresult_path: %s", a.status, branch, a.tree, a.cmd, a.logPath),
+						Actor:     strings.ToUpper(who),
+						ChannelID: chID,
+						CommitSHA: short,
+					}, "", "")
 				}
 				_ = st.Close()
 			}

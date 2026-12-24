@@ -230,11 +230,15 @@ func (s *Store) migrate() error {
 			version INTEGER NOT NULL DEFAULT 1,
 			reinforce_count INTEGER NOT NULL DEFAULT 0,
 			created_by TEXT NOT NULL,
+			owner TEXT NOT NULL DEFAULT '',
+			visibility TEXT NOT NULL DEFAULT 'shared',
 			source_event_id INTEGER NOT NULL REFERENCES memory_events(id),
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			last_used_at TEXT NOT NULL,
-			updated_unix INTEGER NOT NULL DEFAULT 0
+			updated_unix INTEGER NOT NULL DEFAULT 0,
+			valid_from_unix INTEGER NOT NULL DEFAULT 0,
+			valid_to_unix INTEGER NOT NULL DEFAULT 0
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_memory_objects_scope_status ON memory_objects(status, scope);`,
 		`CREATE TABLE IF NOT EXISTS memory_versions (
@@ -247,6 +251,8 @@ func (s *Store) migrate() error {
 			reason TEXT NOT NULL DEFAULT '',
 			event_id INTEGER NOT NULL REFERENCES memory_events(id),
 			created_at TEXT NOT NULL,
+			valid_from_unix INTEGER NOT NULL DEFAULT 0,
+			valid_to_unix INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (object_id, version)
 		);`,
 		`CREATE TABLE IF NOT EXISTS memory_relations (
@@ -256,6 +262,21 @@ func (s *Store) migrate() error {
 			created_at TEXT NOT NULL,
 			PRIMARY KEY (from_id, to_id, rel_type)
 		);`,
+		`CREATE TABLE IF NOT EXISTS memory_grants (
+			id TEXT PRIMARY KEY COLLATE NOCASE,
+			seq INTEGER NOT NULL UNIQUE,
+			target_type TEXT NOT NULL,
+			target_id TEXT NOT NULL,
+			grantee TEXT NOT NULL,
+			permission TEXT NOT NULL,
+			granted_by TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			expires_unix INTEGER NOT NULL DEFAULT 0,
+			revoked INTEGER NOT NULL DEFAULT 0,
+			event_id INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_memory_grants_target ON memory_grants(target_type, target_id, revoked);`,
 		`CREATE TABLE IF NOT EXISTS work_states (
 			channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
 			issue_key TEXT NOT NULL DEFAULT '',
@@ -279,6 +300,19 @@ func (s *Store) migrate() error {
 			summary,
 			body
 		);`,
+		`CREATE TABLE IF NOT EXISTS memory_vectors (
+			object_id TEXT PRIMARY KEY REFERENCES memory_objects(id) ON DELETE CASCADE,
+			model TEXT NOT NULL,
+			dims INTEGER NOT NULL,
+			vector_blob BLOB NOT NULL,
+			event_id INTEGER NOT NULL DEFAULT 0,
+			updated_unix INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS projection_watermarks (
+			projection_name TEXT PRIMARY KEY,
+			last_event_id INTEGER NOT NULL DEFAULT 0,
+			updated_unix INTEGER NOT NULL DEFAULT 0
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
@@ -293,6 +327,12 @@ func (s *Store) migrate() error {
 		{"agent_sessions", "updated_unix", `ALTER TABLE agent_sessions ADD COLUMN updated_unix INTEGER NOT NULL DEFAULT 0`},
 		{"agent_runs", "injected_memory_ids", `ALTER TABLE agent_runs ADD COLUMN injected_memory_ids TEXT NOT NULL DEFAULT ''`},
 		{"agent_runs", "session_reset", `ALTER TABLE agent_runs ADD COLUMN session_reset INTEGER NOT NULL DEFAULT 0`},
+		{"memory_objects", "owner", `ALTER TABLE memory_objects ADD COLUMN owner TEXT NOT NULL DEFAULT ''`},
+		{"memory_objects", "visibility", `ALTER TABLE memory_objects ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shared'`},
+		{"memory_objects", "valid_from_unix", `ALTER TABLE memory_objects ADD COLUMN valid_from_unix INTEGER NOT NULL DEFAULT 0`},
+		{"memory_objects", "valid_to_unix", `ALTER TABLE memory_objects ADD COLUMN valid_to_unix INTEGER NOT NULL DEFAULT 0`},
+		{"memory_versions", "valid_from_unix", `ALTER TABLE memory_versions ADD COLUMN valid_from_unix INTEGER NOT NULL DEFAULT 0`},
+		{"memory_versions", "valid_to_unix", `ALTER TABLE memory_versions ADD COLUMN valid_to_unix INTEGER NOT NULL DEFAULT 0`},
 	} {
 		var exists bool
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)`,

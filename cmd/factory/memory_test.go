@@ -78,10 +78,37 @@ func TestMemoryCLIAndGovernance(t *testing.T) {
 		t.Fatalf("state show unexpected: %q err=%v", out, err)
 	}
 
-	// Rebuild & export/import round-trip.
+	// Rebuild (index & canonical replay) + export/import round-trip.
 	if out, err := mem("", "rebuild"); err != nil || !strings.Contains(out, "1 active entries") {
 		t.Fatalf("rebuild unexpected: %q err=%v", out, err)
 	}
+	if out, err := mem("", "rebuild", "--canonical"); err != nil || !strings.Contains(out, "replayed") {
+		t.Fatalf("canonical rebuild unexpected: %q err=%v", out, err)
+	}
+
+	// Update in-place (v2), share restricted memory via grant, compress, and check status.
+	if out, err := mem("claude", "update", "--reason", "clarify", "MEM-3", "Call auth.VerifyJWTv2() with clock skew tolerance."); err != nil || !strings.Contains(out, "updated to v2") {
+		t.Fatalf("update failed: %q err=%v", out, err)
+	}
+	if out, err := mem("agy", "record", "--kind", "pitfall", "--scope", "repo:api", "--visibility", "restricted", "--title", "Restricted note", "Internal audit detail."); err != nil || !strings.Contains(out, "MEM-4 recorded") {
+		t.Fatalf("restricted record failed: %q err=%v", out, err)
+	}
+	if _, err := mem("claude", "show", "MEM-4"); err == nil {
+		t.Fatal("claude read restricted MEM-4 without a grant")
+	}
+	if out, err := mem("agy", "share", "--grantee", "agent:claude", "--permission", "read", "MEM-4"); err != nil || !strings.Contains(out, "GR-1 granted") {
+		t.Fatalf("share failed: %q err=%v", out, err)
+	}
+	if out, err := mem("claude", "show", "MEM-4"); err != nil || !strings.Contains(out, "grant:GR-1") {
+		t.Fatalf("claude read after grant failed: %q err=%v", out, err)
+	}
+	if out, err := mem("", "status"); err != nil || !strings.Contains(out, "fts_watermark=") {
+		t.Fatalf("status failed: %q err=%v", out, err)
+	}
+	if out, err := mem("", "compress", "--title", "Combined auth notes", "--reason", "merge", "MEM-3", "MEM-4"); err != nil || !strings.Contains(out, "compressed from MEM-3, MEM-4") {
+		t.Fatalf("compress failed: %q err=%v", out, err)
+	}
+
 	exportPath := filepath.Join(t.TempDir(), "mem.jsonl")
 	if _, err := mem("", "export", exportPath); err != nil {
 		t.Fatalf("export: %v", err)

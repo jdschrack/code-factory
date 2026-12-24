@@ -1139,15 +1139,24 @@ func (m *Manager) addDirs(branch string) []string {
 }
 
 func buildCLIArgs(cli string, addDirs []string, sessionID, codexOutFile, model, prompt string) []string {
+	return buildCLIArgsWithAgent(cli, addDirs, sessionID, codexOutFile, model, "", prompt)
+}
+
+func buildCLIArgsWithAgent(cli string, addDirs []string, sessionID, codexOutFile, model, cliAgent, prompt string) []string {
 	var args []string
 	var modelArgs []string
 	if model != "" {
 		modelArgs = []string{"--model", model}
 	}
+	var agentArgs []string
+	if cliAgent != "" {
+		agentArgs = []string{"--agent", cliAgent}
+	}
 	switch cli {
 	case "agy":
 		args = append(args, "--mode", "accept-edits", "--output-format", "stream-json", "--dangerously-skip-permissions")
 		args = append(args, modelArgs...)
+		args = append(args, agentArgs...)
 		if sessionID != "" {
 			args = append(args, "--resume", sessionID)
 		}
@@ -1159,6 +1168,7 @@ func buildCLIArgs(cli string, addDirs []string, sessionID, codexOutFile, model, 
 	case "claude":
 		args = append(args, "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions")
 		args = append(args, modelArgs...)
+		args = append(args, agentArgs...)
 		if sessionID != "" {
 			args = append(args, "--resume", sessionID)
 		}
@@ -1183,12 +1193,13 @@ func buildCLIArgs(cli string, addDirs []string, sessionID, codexOutFile, model, 
 	return args
 }
 
-func buildGenericCLIArgs(spec CLISpec, addDirs []string, sessionID, model, branch, root, prompt string) (args []string, useStdin bool) {
+func buildGenericCLIArgs(spec CLISpec, addDirs []string, sessionID, model, cliAgent, branch, root, prompt string) (args []string, useStdin bool) {
 	useStdin = spec.PromptVia == "stdin"
 	promptUsed := false
 	repl := strings.NewReplacer(
 		"{{prompt}}", prompt,
 		"{{model}}", model,
+		"{{agent}}", cliAgent,
 		"{{session}}", sessionID,
 		"{{branch}}", branch,
 		"{{root}}", root,
@@ -1201,11 +1212,15 @@ func buildGenericCLIArgs(spec CLISpec, addDirs []string, sessionID, model, branc
 			i++
 			continue
 		}
+		if raw == "--agent" && i+1 < len(spec.Args) && spec.Args[i+1] == "{{agent}}" && cliAgent == "" {
+			i++
+			continue
+		}
 		if strings.Contains(raw, "{{prompt}}") {
 			promptUsed = true
 		}
 		val := repl.Replace(raw)
-		if val == "" && (strings.Contains(raw, "{{model}}") || strings.Contains(raw, "{{session}}") || strings.Contains(raw, "{{branch}}")) {
+		if val == "" && (strings.Contains(raw, "{{model}}") || strings.Contains(raw, "{{agent}}") || strings.Contains(raw, "{{session}}") || strings.Contains(raw, "{{branch}}")) {
 			continue
 		}
 		args = append(args, val)
@@ -1239,9 +1254,9 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 	var useStdin bool
 	if protocol == "generic" {
 		spec, _ := CLISpecFor(meta.CLI)
-		args, useStdin = buildGenericCLIArgs(spec, addDirs, sessionID, m.Model(id), branch, m.factoryRoot, prompt)
+		args, useStdin = buildGenericCLIArgs(spec, addDirs, sessionID, m.Model(id), meta.CLIAgent, branch, m.factoryRoot, prompt)
 	} else {
-		args = buildCLIArgs(protocol, addDirs, sessionID, codexOutFile, m.Model(id), prompt)
+		args = buildCLIArgsWithAgent(protocol, addDirs, sessionID, codexOutFile, m.Model(id), meta.CLIAgent, prompt)
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)

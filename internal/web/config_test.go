@@ -26,6 +26,19 @@ func TestConfigEndpointsSaveReloadAndProbe(t *testing.T) {
 	}
 	f.want(400, "POST", "/api/config/probe-binary", `{"binary":"  "}`)
 
+	// Probe a stub agy binary with protocol to verify detected_models and detected_agents are returned.
+	agyStub := filepath.Join(t.TempDir(), "fake-agy.sh")
+	agyScript := "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"agy 2.0\" ;;\n  models) printf \"gemini-4-neon-high\\tGemini Neon (High)\\n\" ;;\n  agents) printf \"reviewer\\tReviews PRs\\n\" ;;\nesac\n"
+	if err := os.WriteFile(agyStub, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyProbe := f.want(200, "POST", "/api/config/probe-binary", `{"binary":"`+agyStub+`","id":"agy","protocol":"agy"}`)
+	detModels, _ := agyProbe["detected_models"].([]any)
+	detAgents, _ := agyProbe["detected_agents"].([]any)
+	if len(detModels) != 1 || len(detAgents) != 1 {
+		t.Fatalf("agy probe missing discovered models/agents: %v", agyProbe)
+	}
+
 	got := f.want(200, "GET", "/api/config", "")
 	if got["config"] == nil || got["binaries"] == nil {
 		t.Fatalf("GET /api/config = %v", got)

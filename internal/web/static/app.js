@@ -1,7 +1,7 @@
 'use strict';
 
 const TOKEN = document.querySelector('meta[name=factory-token]').content;
-const TABS = ['chat', 'board', 'agents', 'runs', 'changes', 'memory', 'design', 'config'];
+const TABS = ['chat', 'board', 'agents', 'runs', 'changes', 'memory', 'design', 'config', 'terminal'];
 // An agent's place in the roster is its station on the line; its number and hue travel with its name.
 const stationIndex = name => S.agents.findIndex(a => a.meta.id === String(name).toLowerCase());
 const station = name => (stationIndex(name) < 0 ? null : String(stationIndex(name) % 6));
@@ -1166,6 +1166,8 @@ function switchTab(tab) {
   if (tab === 'memory') loadMemory();
   if (tab === 'design') $('design-studio')?.refreshFromServer?.(false);
   if (tab === 'config') window.FactoryConfig?.load?.(false);
+  window.FactoryTerminal?.onTabChange?.(tab === 'terminal');
+  if (tab === 'terminal') window.FactoryTerminal?.open?.();
 }
 
 function setConn(ok) {
@@ -1299,6 +1301,7 @@ async function boot() {
     studio.addEventListener('studio-docs-changed', e => setCount('design', e.detail.count || 0));
   }
   window.FactoryConfig?.setup?.({ api, h, $, toast, fail, setCount, reloadBootstrap });
+  window.FactoryTerminal?.setup?.({ api, h, $, toast, fail, setCount, token: TOKEN });
 
   try {
     const b = await api('GET', '/api/bootstrap');
@@ -1317,6 +1320,7 @@ async function boot() {
     loadBoard();
     loadMemory();
     window.FactoryConfig?.load?.(true);
+    window.FactoryTerminal?.init?.();
   } catch (err) {
     fail(err);
   }

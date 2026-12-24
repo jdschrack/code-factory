@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -26,22 +28,40 @@ type CLISpec struct {
 	Models    []string `json:"models,omitempty"`
 }
 
+// CLIModel describes a model reported directly by a coding-agent CLI binary.
+type CLIModel struct {
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+}
+
+// CLISubagent describes a built-in or local agent/subagent reported by a coding-agent CLI.
+type CLISubagent struct {
+	ID          string `json:"id"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source,omitempty"`
+}
+
 // DetectedBinary describes a coding-agent binary discovered on the host or configured in factory.json.
 type DetectedBinary struct {
-	ID         string   `json:"id"`
-	Label      string   `json:"label"`
-	Binary     string   `json:"binary"`
-	Path       string   `json:"path"`
-	Found      bool     `json:"found"`
-	Version    string   `json:"version"`
-	Error      string   `json:"error,omitempty"`
-	Builtin    bool     `json:"builtin"`
-	Configured bool     `json:"configured"`
-	Protocol   string   `json:"protocol"`
-	Args       []string `json:"args,omitempty"`
-	PromptVia  string   `json:"prompt_via,omitempty"`
-	Models     []string `json:"models,omitempty"`
-	Source     string   `json:"source"` // "builtin", "custom", "detected"
+	ID             string        `json:"id"`
+	Label          string        `json:"label"`
+	Binary         string        `json:"binary"`
+	Path           string        `json:"path"`
+	Found          bool          `json:"found"`
+	Version        string        `json:"version"`
+	Error          string        `json:"error,omitempty"`
+	Builtin        bool          `json:"builtin"`
+	Configured     bool          `json:"configured"`
+	Protocol       string        `json:"protocol"`
+	Args           []string      `json:"args,omitempty"`
+	PromptVia      string        `json:"prompt_via,omitempty"`
+	Models         []string      `json:"models,omitempty"`
+	DetectedModels []CLIModel    `json:"detected_models,omitempty"`
+	DetectedAgents []CLISubagent `json:"detected_agents,omitempty"`
+	ModelError     string        `json:"model_error,omitempty"`
+	AgentError     string        `json:"agent_error,omitempty"`
+	Source         string        `json:"source"` // "builtin", "custom", "detected"
 }
 
 // RepoStatus reports whether a configured repository path exists and is a git checkout.
@@ -59,21 +79,18 @@ var builtinCLIs = []CLISpec{
 		Label:    "Claude Code",
 		Binary:   "claude",
 		Protocol: "claude",
-		Models:   []string{"sonnet", "opus", "haiku"},
 	},
 	{
 		ID:       "codex",
 		Label:    "OpenAI Codex CLI",
 		Binary:   "codex",
 		Protocol: "codex",
-		Models:   []string{"gpt-5.4", "gpt-5.3-codex", "o3"},
 	},
 	{
 		ID:       "agy",
 		Label:    "Antigravity CLI",
 		Binary:   "agy",
 		Protocol: "agy",
-		Models:   []string{"pro", "flash"},
 	},
 }
 
@@ -241,8 +258,14 @@ func lookupBinary(bin string) (string, bool) {
 	return "", false
 }
 
-// ProbeBinary resolves a binary name or path and queries `<bin> --version` with a short timeout.
+// ProbeBinary resolves a binary name or path and queries version, models, and CLI subagents.
 func ProbeBinary(ctx context.Context, bin string) DetectedBinary {
+	return ProbeBinaryWithOptions(ctx, bin, "", "", "")
+}
+
+// ProbeBinaryWithOptions resolves a binary and queries `<bin> --version` plus live models and CLI subagents
+// for supported coding-agent binaries. All queries are non-interactive and spend zero model tokens.
+func ProbeBinaryWithOptions(ctx context.Context, bin, id, protocol, root string) DetectedBinary {
 	res := DetectedBinary{Binary: strings.TrimSpace(bin)}
 	path, ok := lookupBinary(res.Binary)
 	if !ok {
@@ -251,19 +274,459 @@ func ProbeBinary(ctx context.Context, bin string) DetectedBinary {
 	}
 	res.Found = true
 	res.Path = path
-	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(pctx, path, "--version").CombinedOutput()
-	firstLine := firstNonEmptyLine(string(out))
-	if err == nil && firstLine != "" {
-		res.Version = firstLine
-		return res
+
+	kind := inferDiscoveryKind(id, protocol, path)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(pctx, path, "--version")
+		cmd.WaitDelay = 500 * time.Millisecond
+		out, _ := cmd.CombinedOutput()
+		if firstLine := firstNonEmptyLine(string(out)); firstLine != "" {
+			res.Version = firstLine
+		}
+	}()
+
+	if kind != "" {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			models, err := discoverCLIModels(ctx, kind, path)
+			res.DetectedModels = models
+			if err != nil {
+				res.ModelError = err.Error()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			agentsList, err := discoverCLISubagents(ctx, kind, path, root)
+			res.DetectedAgents = agentsList
+			if err != nil {
+				res.AgentError = err.Error()
+			}
+		}()
 	}
-	// Some CLIs print version with -v or exit non-zero on --version; still report found binary.
-	if firstLine != "" {
-		res.Version = firstLine
-	}
+
+	wg.Wait()
 	return res
+}
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+var multiSpaceRe = regexp.MustCompile(`\s{2,}`)
+
+func inferDiscoveryKind(id, protocol, binPath string) string {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "claude", "codex", "agy":
+		return strings.ToLower(strings.TrimSpace(protocol))
+	}
+	for _, cand := range []string{id, filepath.Base(binPath)} {
+		name := strings.ToLower(strings.TrimSpace(cand))
+		name = strings.TrimSuffix(name, ".exe")
+		switch name {
+		case "claude", "codex", "agy", "opencode", "copilot":
+			return name
+		}
+	}
+	return ""
+}
+
+func runBinaryOutput(ctx context.Context, timeout time.Duration, bin string, args ...string) ([]byte, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(pctx, bin, args...)
+	cmd.Stdin = nil
+	cmd.WaitDelay = 500 * time.Millisecond
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		if pctx.Err() != nil {
+			return nil, fmt.Errorf("timed out querying %s", filepath.Base(bin))
+		}
+		if detail := firstNonEmptyLine(stderr.String()); detail != "" {
+			return stdout.Bytes(), errors.New(detail)
+		}
+		if detail := firstNonEmptyLine(stdout.String()); detail != "" {
+			return stdout.Bytes(), errors.New(detail)
+		}
+		return stdout.Bytes(), err
+	}
+	return stdout.Bytes(), nil
+}
+
+func discoverCLIModels(ctx context.Context, kind, path string) ([]CLIModel, error) {
+	switch kind {
+	case "agy":
+		out, err := runBinaryOutput(ctx, 5*time.Second, path, "models")
+		models := parseAgyModels(out)
+		if len(models) > 0 {
+			return models, nil
+		}
+		return nil, err
+	case "codex":
+		out, err := runBinaryOutput(ctx, 5*time.Second, path, "debug", "models")
+		if err != nil && len(bytes.TrimSpace(out)) == 0 {
+			return nil, err
+		}
+		return parseCodexModels(out)
+	case "claude":
+		out, err := runBinaryOutput(ctx, 5*time.Second, path, "-p", "--no-session-persistence", "--output-format", "json", "/model")
+		if err != nil && len(bytes.TrimSpace(out)) == 0 {
+			return nil, err
+		}
+		return parseClaudeModels(out)
+	case "opencode":
+		out, err := runBinaryOutput(ctx, 5*time.Second, path, "models")
+		models := parseOpenCodeModels(out)
+		if len(models) > 0 {
+			return models, nil
+		}
+		return nil, err
+	default:
+		return nil, nil
+	}
+}
+
+func discoverCLISubagents(ctx context.Context, kind, path, root string) ([]CLISubagent, error) {
+	switch kind {
+	case "agy":
+		out, err := runBinaryOutput(ctx, 5*time.Second, path, "agents")
+		list := parseAgyAgents(out)
+		if len(list) > 0 {
+			return list, nil
+		}
+		return nil, err
+	case "opencode":
+		out, err := runBinaryOutput(ctx, 5*time.Second, path, "debug", "agents")
+		if err != nil && len(bytes.TrimSpace(out)) == 0 {
+			return nil, err
+		}
+		return parseOpenCodeAgents(out)
+	case "claude":
+		var dirs []agentDirSpec
+		if root != "" {
+			dirs = append(dirs, agentDirSpec{dir: filepath.Join(root, ".claude", "agents"), source: "project"})
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			dirs = append(dirs, agentDirSpec{dir: filepath.Join(home, ".claude", "agents"), source: "user"})
+		}
+		return discoverAgentFiles(dirs), nil
+	case "copilot":
+		var dirs []agentDirSpec
+		if root != "" {
+			dirs = append(dirs,
+				agentDirSpec{dir: filepath.Join(root, ".github", "agents"), source: "project"},
+				agentDirSpec{dir: filepath.Join(root, ".claude", "agents"), source: "project"},
+			)
+		}
+		if ch := strings.TrimSpace(os.Getenv("COPILOT_HOME")); ch != "" {
+			dirs = append(dirs, agentDirSpec{dir: filepath.Join(ch, "agents"), source: "user"})
+		} else if home, err := os.UserHomeDir(); err == nil {
+			dirs = append(dirs, agentDirSpec{dir: filepath.Join(home, ".copilot", "agents"), source: "user"})
+		}
+		return discoverAgentFiles(dirs), nil
+	case "codex":
+		var dirs []agentDirSpec
+		if root != "" {
+			dirs = append(dirs, agentDirSpec{dir: filepath.Join(root, ".codex", "agents"), source: "project"})
+		}
+		if ch := strings.TrimSpace(os.Getenv("CODEX_HOME")); ch != "" {
+			dirs = append(dirs, agentDirSpec{dir: filepath.Join(ch, "agents"), source: "user"})
+		} else if home, err := os.UserHomeDir(); err == nil {
+			dirs = append(dirs, agentDirSpec{dir: filepath.Join(home, ".codex", "agents"), source: "user"})
+		}
+		return discoverAgentFiles(dirs), nil
+	default:
+		return nil, nil
+	}
+}
+
+func cleanTerminalLine(line string) string {
+	if i := strings.LastIndexByte(line, '\r'); i >= 0 {
+		line = line[i+1:]
+	}
+	line = ansiEscapeRe.ReplaceAllString(line, "")
+	return strings.TrimSpace(line)
+}
+
+func splitTableColumns(line string) (string, string) {
+	if id, rest, ok := strings.Cut(line, "\t"); ok {
+		return strings.TrimSpace(id), strings.TrimSpace(rest)
+	}
+	if parts := multiSpaceRe.Split(line, 2); len(parts) == 2 {
+		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return "", ""
+	}
+	if len(fields) == 1 {
+		return fields[0], ""
+	}
+	return fields[0], strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+}
+
+func parseAgyModels(out []byte) []CLIModel {
+	seen := map[string]bool{}
+	var models []CLIModel
+	for _, raw := range strings.Split(string(out), "\n") {
+		line := cleanTerminalLine(raw)
+		if line == "" || strings.HasPrefix(line, "Usage:") || strings.HasPrefix(line, "Fetching ") {
+			continue
+		}
+		id, label := splitTableColumns(line)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		models = append(models, CLIModel{ID: id, Label: label})
+	}
+	return models
+}
+
+func parseAgyAgents(out []byte) []CLISubagent {
+	seen := map[string]bool{}
+	var list []CLISubagent
+	for _, raw := range strings.Split(string(out), "\n") {
+		line := cleanTerminalLine(raw)
+		if line == "" || strings.HasPrefix(line, "Usage:") || strings.HasPrefix(line, "Fetching ") || strings.HasPrefix(strings.ToLower(line), "no agents") {
+			continue
+		}
+		id, rest := splitTableColumns(line)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		var label, desc string
+		if l, d, ok := strings.Cut(rest, "\t"); ok {
+			label, desc = strings.TrimSpace(l), strings.TrimSpace(d)
+		} else {
+			desc = rest
+		}
+		list = append(list, CLISubagent{ID: id, Label: label, Description: desc, Source: "cli"})
+	}
+	return list
+}
+
+func parseCodexModels(out []byte) ([]CLIModel, error) {
+	idx := bytes.IndexByte(out, '{')
+	if idx < 0 {
+		return nil, errors.New("codex debug models returned no JSON")
+	}
+	var payload struct {
+		Models []struct {
+			Slug        string `json:"slug"`
+			DisplayName string `json:"display_name"`
+			Visibility  string `json:"visibility"`
+			Priority    int    `json:"priority"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(out[idx:], &payload); err != nil {
+		return nil, fmt.Errorf("parse codex models: %w", err)
+	}
+	type entry struct {
+		model    CLIModel
+		priority int
+	}
+	var visible []entry
+	seen := map[string]bool{}
+	for _, m := range payload.Models {
+		slug := strings.TrimSpace(m.Slug)
+		if slug == "" || seen[slug] || strings.EqualFold(strings.TrimSpace(m.Visibility), "hide") {
+			continue
+		}
+		seen[slug] = true
+		visible = append(visible, entry{
+			model:    CLIModel{ID: slug, Label: strings.TrimSpace(m.DisplayName)},
+			priority: m.Priority,
+		})
+	}
+	slices.SortStableFunc(visible, func(a, b entry) int {
+		if a.priority < b.priority {
+			return -1
+		}
+		if a.priority > b.priority {
+			return 1
+		}
+		return 0
+	})
+	models := make([]CLIModel, len(visible))
+	for i, v := range visible {
+		models[i] = v.model
+	}
+	return models, nil
+}
+
+func parseClaudeModels(out []byte) ([]CLIModel, error) {
+	text := string(out)
+	if idx := bytes.IndexByte(out, '{'); idx >= 0 {
+		var res struct {
+			IsError bool   `json:"is_error"`
+			Result  string `json:"result"`
+		}
+		if err := json.Unmarshal(out[idx:], &res); err == nil && res.Result != "" {
+			if res.IsError {
+				return nil, errors.New(firstNonEmptyLine(res.Result))
+			}
+			text = res.Result
+		}
+	}
+	lower := strings.ToLower(text)
+	pos := strings.Index(lower, "available:")
+	if pos < 0 {
+		return nil, errors.New("could not parse model list from claude /model")
+	}
+	clause := text[pos+len("available:"):]
+	if nl := strings.IndexByte(clause, '\n'); nl >= 0 {
+		clause = clause[:nl]
+	}
+	seen := map[string]bool{}
+	var models []CLIModel
+	for _, part := range strings.Split(clause, ",") {
+		item := strings.TrimSpace(part)
+		item = strings.TrimRight(item, ".")
+		item = strings.Trim(item, "`'\"")
+		if item == "" || strings.HasPrefix(strings.ToLower(item), "or ") || strings.ContainsAny(item, " \t") {
+			continue
+		}
+		if seen[item] {
+			continue
+		}
+		seen[item] = true
+		models = append(models, CLIModel{ID: item})
+	}
+	if len(models) == 0 {
+		return nil, errors.New("claude /model reported no model aliases")
+	}
+	return models, nil
+}
+
+func parseOpenCodeModels(out []byte) []CLIModel {
+	seen := map[string]bool{}
+	var models []CLIModel
+	for _, raw := range strings.Split(string(out), "\n") {
+		line := cleanTerminalLine(raw)
+		if line == "" || strings.ContainsAny(line, " \t") || seen[line] {
+			continue
+		}
+		seen[line] = true
+		models = append(models, CLIModel{ID: line})
+	}
+	return models
+}
+
+func parseOpenCodeAgents(out []byte) ([]CLISubagent, error) {
+	idx := bytes.IndexByte(out, '[')
+	if idx < 0 {
+		return nil, errors.New("opencode debug agents returned no JSON array")
+	}
+	var payload []struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Mode        string `json:"mode"`
+		Hidden      bool   `json:"hidden"`
+	}
+	if err := json.Unmarshal(out[idx:], &payload); err != nil {
+		return nil, fmt.Errorf("parse opencode agents: %w", err)
+	}
+	seen := map[string]bool{}
+	var list []CLISubagent
+	for _, a := range payload {
+		id := strings.TrimSpace(a.ID)
+		if id == "" || a.Hidden || seen[id] {
+			continue
+		}
+		seen[id] = true
+		list = append(list, CLISubagent{
+			ID:          id,
+			Label:       strings.TrimSpace(a.Name),
+			Description: strings.TrimSpace(a.Description),
+			Source:      strings.TrimSpace(a.Mode),
+		})
+	}
+	return list, nil
+}
+
+type agentDirSpec struct {
+	dir    string
+	source string
+}
+
+func discoverAgentFiles(dirs []agentDirSpec) []CLISubagent {
+	seen := map[string]bool{}
+	var list []CLISubagent
+	for _, d := range dirs {
+		entries, err := os.ReadDir(d.dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			var id string
+			switch {
+			case strings.HasSuffix(name, ".agent.md"):
+				id = strings.TrimSuffix(name, ".agent.md")
+			case strings.HasSuffix(name, ".md"):
+				id = strings.TrimSuffix(name, ".md")
+			case strings.HasSuffix(name, ".toml"):
+				id = strings.TrimSuffix(name, ".toml")
+			default:
+				continue
+			}
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			label, desc := readAgentFileMeta(filepath.Join(d.dir, name))
+			list = append(list, CLISubagent{
+				ID:          id,
+				Label:       label,
+				Description: desc,
+				Source:      d.source,
+			})
+		}
+	}
+	slices.SortFunc(list, func(a, b CLISubagent) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	return list
+}
+
+func readAgentFileMeta(path string) (label, desc string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+	text := string(raw)
+	if strings.HasPrefix(text, "---\n") || strings.HasPrefix(text, "---\r\n") {
+		rest := text[4:]
+		if end := strings.Index(rest, "\n---"); end >= 0 {
+			for _, line := range strings.Split(rest[:end], "\n") {
+				k, v, ok := strings.Cut(line, ":")
+				if !ok {
+					continue
+				}
+				v = strings.Trim(strings.TrimSpace(v), `"'`)
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "name":
+					label = v
+				case "description":
+					desc = v
+				}
+			}
+		}
+	}
+	return label, desc
 }
 
 func firstNonEmptyLine(s string) string {
@@ -280,6 +743,11 @@ func firstNonEmptyLine(s string) string {
 
 // DetectBinaries probes all built-in CLIs, custom configured CLIs, and well-known coding agent CLIs on the host.
 func DetectBinaries(ctx context.Context, configured []CLISpec) []DetectedBinary {
+	return DetectBinariesInRoot(ctx, "", configured)
+}
+
+// DetectBinariesInRoot probes all configured and known coding agent CLIs, including project-local subagent files under root.
+func DetectBinariesInRoot(ctx context.Context, root string, configured []CLISpec) []DetectedBinary {
 	reg, _ := resolveCLIRegistry(configured)
 	var specs []CLISpec
 	seen := map[string]bool{}
@@ -328,7 +796,7 @@ func DetectBinaries(ctx context.Context, configured []CLISpec) []DetectedBinary 
 		wg.Add(1)
 		go func(idx int, it item) {
 			defer wg.Done()
-			probe := ProbeBinary(ctx, it.spec.Binary)
+			probe := ProbeBinaryWithOptions(ctx, it.spec.Binary, it.spec.ID, it.spec.Protocol, root)
 			src := "detected"
 			if isBuiltinCLI(it.spec.ID) {
 				src = "builtin"
@@ -336,20 +804,24 @@ func DetectBinaries(ctx context.Context, configured []CLISpec) []DetectedBinary 
 				src = "custom"
 			}
 			results[idx] = DetectedBinary{
-				ID:         it.spec.ID,
-				Label:      it.spec.Label,
-				Binary:     it.spec.Binary,
-				Path:       probe.Path,
-				Found:      probe.Found,
-				Version:    probe.Version,
-				Error:      probe.Error,
-				Builtin:    isBuiltinCLI(it.spec.ID),
-				Configured: it.configured,
-				Protocol:   it.spec.Protocol,
-				Args:       slices.Clone(it.spec.Args),
-				PromptVia:  it.spec.PromptVia,
-				Models:     slices.Clone(it.spec.Models),
-				Source:     src,
+				ID:             it.spec.ID,
+				Label:          it.spec.Label,
+				Binary:         it.spec.Binary,
+				Path:           probe.Path,
+				Found:          probe.Found,
+				Version:        probe.Version,
+				Error:          probe.Error,
+				Builtin:        isBuiltinCLI(it.spec.ID),
+				Configured:     it.configured,
+				Protocol:       it.spec.Protocol,
+				Args:           slices.Clone(it.spec.Args),
+				PromptVia:      it.spec.PromptVia,
+				Models:         slices.Clone(it.spec.Models),
+				DetectedModels: probe.DetectedModels,
+				DetectedAgents: probe.DetectedAgents,
+				ModelError:     probe.ModelError,
+				AgentError:     probe.AgentError,
+				Source:         src,
 			}
 		}(i, it)
 	}

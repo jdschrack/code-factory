@@ -87,9 +87,31 @@ func TestMemoryEndpoints(t *testing.T) {
 		t.Fatalf("get memory status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Rebuild index via POST /api/memory/rebuild.
-	rec = do(http.MethodPost, "/api/memory/rebuild", map[string]any{})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"indexed":1`) {
-		t.Fatalf("rebuild status=%d body=%s", rec.Code, rec.Body.String())
+	// Rebuild index (and canonical replay) via POST /api/memory/rebuild.
+	rec = do(http.MethodPost, "/api/memory/rebuild", map[string]any{"canonical": true})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"indexed":1`) || !strings.Contains(rec.Body.String(), `"replayed_events"`) {
+		t.Fatalf("canonical rebuild status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Update in-place v2, status, grant & revoke, decay.
+	rec = do(http.MethodPost, "/api/memory/MEM-2/update", map[string]any{"body": "Use trace_id, request_id, span_id.", "reason": "added span_id"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":2`) {
+		t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/api/memory/MEM-2/grants", map[string]any{"grantee": "agent:builder", "permission": "read", "reason": "shared"})
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"GR-1"`) {
+		t.Fatalf("grant status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/api/memory/grants/GR-1/revoke", map[string]any{"reason": "done"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodGet, "/api/memory/status", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"fts_lag":0`) {
+		t.Fatalf("status endpoint code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/api/memory/decay", map[string]any{"days": 30})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("decay status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

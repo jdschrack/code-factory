@@ -1018,30 +1018,54 @@ function showMemory(d) {
       fail(err);
     }
   };
+  const grants = d.grants || [];
+  const revokeGrant = async (grantId) => {
+    try {
+      await api('POST', `/api/memory/grants/${encodeURIComponent(grantId)}/revoke`, { reason: 'revoked in web console' });
+      openMemory(m.id);
+      toast(`${grantId} revoked.`);
+    } catch (err) {
+      fail(err);
+    }
+  };
   const main = h('div', { class: 'issue-main' },
     h('section', null, h('h3', { class: 'card-head' }, 'Content'), h('div', { class: 'issue-desc', tabindex: 0 }, md(d.html))),
-    (m.supersedes || []).length > 0 && h('section', null, h('h3', { class: 'card-head' }, 'Supersedes'),
-      h('div', { class: 'row' }, m.supersedes.map(id => h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => openMemory(id) }, id)))),
-    m.superseded_by && h('section', null, h('h3', { class: 'card-head' }, 'Superseded by'),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => openMemory(m.superseded_by) }, m.superseded_by))),
+    (m.relations || []).length > 0 && h('section', null, h('h3', { class: 'card-head' }, 'Relations'),
+      h('ul', { class: 'issue-rows' }, m.relations.map(r => {
+        const other = r.from_id === m.id ? r.to_id : r.from_id;
+        return h('li', null,
+          h('span', { class: 'issue-chip' }, r.rel_type),
+          h('button', { type: 'button', class: 'mem-id-link', onclick: () => openMemory(other) }, other));
+      }))),
+    grants.length > 0 && h('section', null, h('h3', { class: 'card-head' }, 'Sharing grants'),
+      h('ul', { class: 'issue-rows' }, grants.map(g =>
+        h('li', null,
+          h('span', { class: 'issue-chip' }, `${g.id} · ${g.permission}`),
+          h('span', null, `${g.grantee}${g.revoked ? ' (revoked)' : ''}`),
+          !g.revoked && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => revokeGrant(g.id) }, 'Revoke'))))),
     (m.versions || []).length > 0 && h('section', null, h('h3', { class: 'card-head' }, 'Version history'),
       h('ul', { class: 'issue-rows' }, m.versions.map(v =>
         h('li', { class: 'issue-note' },
           h('small', null, `v${v.version} · ${v.actor} · ${v.created_at}${v.reason ? ' · ' + v.reason : ''}`),
           h('p', null, v.summary))))));
 
+  const traceLabel = m.trace ? `${m.trace.plane} (lag ${m.trace.projection_lag}, v${m.trace.hydrated_version})` : '—';
   const side = h('dl', { class: 'issue-side' },
     field('Status', h('span', { class: 'tag', 'data-status': m.status }, m.status)),
-    field('Kind', m.kind),
+    field('Type / Kind', `${m.obj_type || 'memory'} · ${m.kind}`),
     field('Scope', m.scope),
+    field('Visibility', `${m.visibility || 'shared'} (owner: ${m.owner || m.created_by})`),
+    field('Policy', m.policy ? m.policy.reason : '—'),
+    field('Retrieval plane', traceLabel),
     field('Path prefix', m.path_prefix),
     field('Reinforced', String(m.reinforce_count || 0)),
-    field('Created by', `${m.created_by} · ${m.created_at}`),
     field('Provenance', memCite(m)));
 
   const foot = [
     m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => act('reinforce') }, 'Reinforce'),
+    m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => updateMemoryDialog(m) }, 'Update v' + ((m.version || 1) + 1)),
     m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => supersedeMemoryDialog(m) }, 'Supersede'),
+    m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => shareMemoryDialog(m) }, 'Share'),
     m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => act('archive') }, 'Archive'),
     m.status === 'active' && h('button', { type: 'button', class: 'btn btn--danger btn--sm', onclick: () => act('quarantine') }, 'Quarantine'),
     m.status !== 'active' && m.status !== 'superseded' && h('button', { type: 'button', class: 'btn btn--sm', onclick: () => act('activate') }, 'Restore'),
@@ -1055,19 +1079,50 @@ function showMemory(d) {
 
 function newMemoryDialog() {
   const input = (label, el) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), el);
-  const kind = h('select', { class: 'select' }, options(S.memKinds, 'ruling'));
+  const kind = h('select', { class: 'select' }, options(['reuse', 'ruling', 'pitfall', 'decision'], 'ruling'));
   const scope = h('input', { class: 'input', value: S.memScopes[0] || 'project', placeholder: 'project or repo:<slot>', required: true });
+  const visibility = h('select', { class: 'select' }, options(['shared', 'restricted', 'private'], 'shared'));
   const pathPrefix = h('input', { class: 'input', placeholder: 'Optional e.g. internal/auth/' });
   const title = h('input', { class: 'input', required: true, maxlength: 200 });
   const body = h('textarea', { class: 'input', rows: 6, required: true, placeholder: 'Concrete reusable helper, ruling, pitfall, or architectural decision.' });
   formDialog('New memory', 'Record memory', async () => {
     const d = await api('POST', '/api/memory', {
-      kind: kind.value, scope: scope.value.trim(), path_prefix: pathPrefix.value.trim(), title: title.value.trim(), body: body.value.trim(),
+      kind: kind.value, scope: scope.value.trim(), visibility: visibility.value, path_prefix: pathPrefix.value.trim(), title: title.value.trim(), body: body.value.trim(),
     });
     loadMemory();
     toast(`${d.memory.id} recorded.`);
-  }, input('Kind', kind), input('Scope', scope), input('Path prefix', pathPrefix), input('Title', title), input('Body', body));
+  }, input('Kind', kind), input('Scope', scope), input('Visibility', visibility), input('Path prefix', pathPrefix), input('Title', title), input('Body', body));
   title.focus();
+}
+
+function updateMemoryDialog(m) {
+  const input = (label, el) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), el);
+  const title = h('input', { class: 'input', value: m.title, required: true, maxlength: 200 });
+  const visibility = h('select', { class: 'select' }, options(['shared', 'restricted', 'private'], m.visibility || 'shared'));
+  const reason = h('input', { class: 'input', placeholder: 'What changed in v' + ((m.version || 1) + 1) + '?', required: true });
+  const body = h('textarea', { class: 'input', rows: 6, required: true }, m.body);
+  formDialog(`Update ${m.id} to v${(m.version || 1) + 1}`, 'Save new version', async () => {
+    const d = await api('POST', `/api/memory/${encodeURIComponent(m.id)}/update`, {
+      title: title.value.trim(), visibility: visibility.value, reason: reason.value.trim(), body: body.value.trim(),
+    });
+    loadMemory();
+    toast(`${d.memory.id} updated to v${d.memory.version}.`);
+  }, input('Title', title), input('Visibility', visibility), input('Reason', reason), input('Body', body));
+  reason.focus();
+}
+
+function shareMemoryDialog(m) {
+  const input = (label, el) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), el);
+  const grantee = h('input', { class: 'input', placeholder: 'agent:builder or *', required: true });
+  const permission = h('select', { class: 'select' }, options(['read', 'write', 'supersede'], 'read'));
+  const reason = h('input', { class: 'input', placeholder: 'Why grant access?' });
+  formDialog(`Share ${m.id}`, 'Grant access', async () => {
+    const d = await api('POST', `/api/memory/${encodeURIComponent(m.id)}/grants`, {
+      grantee: grantee.value.trim(), permission: permission.value, reason: reason.value.trim(),
+    });
+    toast(`${d.grant.id} granted ${d.grant.permission} to ${d.grant.grantee}.`);
+  }, input('Grantee', grantee), input('Permission', permission), input('Reason', reason));
+  grantee.focus();
 }
 
 function supersedeMemoryDialog(m) {
@@ -1087,9 +1142,9 @@ function supersedeMemoryDialog(m) {
 
 async function rebuildMemory() {
   try {
-    const { indexed } = await api('POST', '/api/memory/rebuild', {});
+    const res = await api('POST', '/api/memory/rebuild', { canonical: true });
     loadMemory();
-    toast(`Rebuilt memory index (${indexed} active).`);
+    toast(`Replayed ${res.replayed_events} events -> ${res.indexed} active memories indexed.`);
   } catch (err) {
     fail(err);
   }

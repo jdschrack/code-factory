@@ -87,7 +87,7 @@ function wrap(el, box) {
 }
 
 function copyButton(pre) {
-  const btn = h('button', { type: 'button', class: 'btn btn--utility btn--sm' }, 'Copy');
+  const btn = h('button', { type: 'button', class: 'btn btn--quiet btn--sm' }, 'Copy');
   btn.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(pre.textContent);
@@ -108,7 +108,7 @@ function md(html) {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
   }
-  for (const pre of root.querySelectorAll('pre')) wrap(pre, h('div', { class: 'code' }, copyButton(pre)));
+  for (const pre of root.querySelectorAll('pre')) wrap(pre, h('div', { class: 'code' }, h('div', { class: 'code-bar' }, copyButton(pre))));
   for (const t of root.querySelectorAll('table')) wrap(t, h('div', { class: 'table-wrap' }));
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -131,7 +131,17 @@ function openModal(title, body, ...foot) {
   if (!$('modal').open) $('modal').showModal();
 }
 
-const openHelp = () => openModal('Help', $('help-text').content.cloneNode(true));
+const openHelp = () => {
+  const themeBtn = h('button', {
+    type: 'button',
+    class: 'btn btn--quiet btn--sm',
+    onclick: () => {
+      toggleTheme();
+      themeBtn.textContent = $('theme').textContent;
+    },
+  }, $('theme').textContent);
+  openModal('Help', $('help-text').content.cloneNode(true), themeBtn);
+};
 
 // formDialog asks in the page's own dialog; it closes once submit succeeds and stays open with the error otherwise.
 function formDialog(title, action, submit, ...fields) {
@@ -268,7 +278,7 @@ function renderMessage(m) {
         h('b', { class: 'who' }, m.sender),
         h('span', { class: 'caption num' }, m.created_at + (m.hop > 0 ? ` · relay ${m.hop}` : ''))),
       md(m.html)));
-  if (next) el.querySelector('.msg-body').append(h('p', { class: 'row' }, h('span', { class: 'tag' }, `Handed off \u2192 @${next}`)));
+  if (next) el.querySelector('.msg-body').append(h('p', { class: 'row msg-handoff' }, h('span', { class: 'tag' }, `Handed off \u2192 @${next}`)));
   return el;
 }
 
@@ -502,7 +512,7 @@ function buildAgentPanels() {
       state: h('dd'), elapsed: h('dd'), channel: h('dd'), session: h('dd'), queue: h('dd'), action: h('dd'),
       error: h('p', { class: 'error' }),
       usage: h('div'),
-      cancel: h('button', { type: 'button', class: 'btn btn--danger', 'aria-label': `Stop ${meta.display}`, onclick: () => stop(meta.id).catch(fail) }, 'Stop'),
+      cancel: h('button', { type: 'button', class: 'btn btn--danger btn--sm agent-stop', 'aria-label': `Stop ${meta.display}`, onclick: () => stop(meta.id).catch(fail) }, 'Stop'),
       log: h('pre', { class: 'log', tabindex: '0', 'aria-label': `${meta.display} live activity` }),
       // No choices means the agent's CLI picks the model.
       model: S.models[meta.id]?.length
@@ -518,12 +528,12 @@ function buildAgentPanels() {
         h('span', { class: 'station-no' }, stationNo(stationIndex(meta.id))),
         h('h2', { class: 'title' }, meta.display),
         h('span', { class: 'tag' }, meta.perm_badge),
-        h('span', { class: 'muted' }, meta.role)),
+        h('span', { class: 'muted' }, meta.role),
+        p.cancel),
       p.usage,
-      p.cancel,
       h('dl', { class: 'kv' },
         kv('Model', h('dd', null, p.model)), kv('State', p.state), kv('Elapsed', p.elapsed), kv('Channel', p.channel),
-        kv('Session', p.session), kv('Queue', p.queue), kv('Doing', p.action)),
+        kv('Session', p.session), kv('Queue', p.queue), h('div', { class: 'kv-wide' }, h('dt', null, 'Doing'), p.action)),
       p.error),
     h('section', { class: 'card activity' }, h('h3', { class: 'card-head' }, 'Live activity'), p.log));
   }));
@@ -687,8 +697,15 @@ function renderRuns() {
       h('td', { class: 'wrap', 'data-label': 'Summary', title: note }, note));
   }));
   if (!rows.length) {
-    $('run-rows').append(h('tr', null, h('td', { colspan: String(RUN_COLS.length), class: 'muted' },
-      S.runs.length ? 'No runs match these filters.' : 'No runs recorded yet.')));
+    $('run-rows').append(h('tr', { class: 'empty-row' }, h('td', { colspan: String(RUN_COLS.length), class: 'runs-empty' },
+      h('div', { class: 'empty' },
+        h('p', { class: 'empty-title' }, S.runs.length ? 'No matching runs.' : 'No runs yet.'),
+        h('p', { class: 'muted' }, S.runs.length
+          ? 'Clear one or more column filters above to see all recorded runs.'
+          : 'Mention an agent in Chat (for example @planner) to start a run; token counts and summaries appear here.'),
+        S.runs.length
+          ? h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: clearRunFilters }, 'Clear filters')
+          : h('a', { class: 'btn btn--sm', href: '#chat' }, 'Open Chat')))));
   }
 }
 
@@ -862,7 +879,7 @@ function showIssue(d) {
       ev.preventDefault();
       if (text.value.trim()) save('POST', path + '/comments', { text: text.value });
     },
-  }, text, h('button', { type: 'submit', class: 'btn btn--sm' }, 'Save comment'));
+  }, text, h('button', { type: 'submit', class: 'btn btn--quiet btn--sm' }, 'Save comment'));
 
   const main = h('div', { class: 'issue-main' },
     section('Description', h('div', { class: 'issue-desc', tabindex: 0 }, md(d.html))),
@@ -1077,7 +1094,7 @@ async function loadDiff() {
   $('diff-viewed').setAttribute('aria-pressed', String(seen));
   $('diff-viewed').textContent = seen ? 'Viewed \u2713' : 'Mark viewed';
   for (const b of $('diff-mode').children) b.setAttribute('aria-pressed', String(b.dataset.mode === S.diffMode));
-  $('diff-title').textContent = sel ? `${repoLabel(sel.repo)} \u00b7 ${sel.path}` : '';
+  $('diff-title').textContent = sel ? `${repoLabel(sel.repo)} \u00b7 ${sel.path}` : 'Working tree';
   if (!sel) {
     diffShown = null;
     $('diff').replaceChildren(h('div', { class: 'empty' },
@@ -1163,8 +1180,11 @@ function renderMemory() {
   const tbody = $('memory-rows');
   if (!tbody) return;
   if (!S.memory.length) {
-    tbody.replaceChildren(h('tr', null, h('td', { colspan: '7', class: 'muted' },
-      'No memories recorded yet. Agents record reusable helpers, rulings, pitfalls and decisions with `factory memory record`, or add one with New memory.')));
+    tbody.replaceChildren(h('tr', { class: 'empty-row' }, h('td', { colspan: '7', class: 'runs-empty' },
+      h('div', { class: 'empty' },
+        h('p', { class: 'empty-title' }, 'No memories yet.'),
+        h('p', { class: 'muted' }, 'Agents record reusable helpers, rulings, pitfalls and decisions with `factory memory record`, or add one directly.'),
+        h('button', { type: 'button', class: 'btn btn--sm', onclick: newMemoryDialog }, 'New memory')))));
     return;
   }
   tbody.replaceChildren(...S.memory.map(m => {
@@ -1358,8 +1378,13 @@ function switchTab(tab) {
   S.tab = tab;
   setTitle();
   for (const name of TABS) {
-    if (name === tab) $('tabbtn-' + name).setAttribute('aria-current', 'page');
-    else $('tabbtn-' + name).removeAttribute('aria-current');
+    const btn = $('tabbtn-' + name);
+    if (name === tab) {
+      btn.setAttribute('aria-current', 'page');
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else {
+      btn.removeAttribute('aria-current');
+    }
     $('tab-' + name).hidden = name !== tab;
   }
   if (tab === 'chat') $('input').focus();
@@ -1501,6 +1526,15 @@ async function boot() {
   applyTheme();
   $('alert-close').addEventListener('click', () => { $('alert').hidden = true; });
   $('modal-close').addEventListener('click', () => $('modal').close());
+  // Fallback for browsers without <dialog closedby="any"> light-dismiss support.
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    $('modal').addEventListener('click', e => {
+      if (e.target !== $('modal')) return;
+      const r = $('modal').getBoundingClientRect();
+      if (r.top <= e.clientY && e.clientY <= r.bottom && r.left <= e.clientX && e.clientX <= r.right) return;
+      $('modal').close();
+    });
+  }
   $('reload-board').addEventListener('click', loadBoard);
   $('board-search').addEventListener('input', renderBoard);
   for (const id of ['board-high', 'board-bugs']) {

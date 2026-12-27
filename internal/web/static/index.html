@@ -2,11 +2,12 @@
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <meta name="factory-token" content="{{TOKEN}}">
 <meta name="description" content="Operator console for a multi-agent software factory: chat, issue board, agents, runs and changes.">
 <title>Beltwright</title>
-<link rel="preload" href="/static/fonts/archivo-100_900-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/figtree-300_900-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/chroma.css">
 <link rel="stylesheet" href="/static/styles.css">
 <script src="/static/app.js"></script>
@@ -34,8 +35,10 @@
     <span id="conn" class="conn" role="status">Connecting</span>
     <span id="relay" class="caption"></span>
     <span class="caption">Alt+number switches screen</span>
-    <button id="theme" type="button" class="btn btn--quiet btn--sm">Dark theme</button>
-    <button id="help" type="button" class="btn btn--quiet btn--sm">Help</button>
+    <div class="rail-actions">
+      <button id="theme" type="button" class="btn btn--quiet btn--sm">Dark theme</button>
+      <button id="help" type="button" class="btn btn--quiet btn--sm">Help</button>
+    </div>
   </div>
 </aside>
 
@@ -89,16 +92,22 @@
 
     <section id="tab-board" aria-labelledby="tabbtn-board" hidden>
       <div class="screen-head">
-        <h2 class="title">Board</h2>
-        <p id="board-note" class="caption" role="status"><span class="loading">Loading…</span></p>
-        <span class="spacer"></span>
+        <div class="head-lead">
+          <h2 class="title">Board</h2>
+          <p id="board-note" class="caption" role="status"><span class="loading">Loading…</span></p>
+        </div>
+        <div class="head-actions">
+          <button id="reload-board" type="button" class="btn btn--quiet btn--sm">Refresh</button>
+          <button id="new-issue" type="button" class="btn btn--sm">New issue</button>
+        </div>
+      </div>
+      <div class="screen-bar">
         <input id="board-search" type="search" class="input mem-search" placeholder="Filter issues…" aria-label="Filter issues">
         <button id="board-high" type="button" class="btn btn--quiet btn--sm" aria-pressed="false">High and urgent</button>
         <button id="board-bugs" type="button" class="btn btn--quiet btn--sm" aria-pressed="false">Bugs</button>
         <select id="board-epic" class="select board-epic" aria-label="Filter by epic"><option value="">All epics</option></select>
+        <span class="spacer"></span>
         <button id="board-done" type="button" class="btn btn--quiet btn--sm"></button>
-        <button id="reload-board" type="button" class="btn btn--quiet btn--sm">Refresh</button>
-        <button id="new-issue" type="button" class="btn btn--sm">New issue</button>
       </div>
       <div id="board-columns" class="board"></div>
     </section>
@@ -120,7 +129,7 @@
         <button id="clear-run-filters" type="button" class="btn btn--quiet btn--sm" hidden>Clear filters</button>
         <dl id="run-totals" class="totals"></dl>
       </div>
-      <div class="table-scroll" tabindex="0" aria-label="Recent runs">
+      <div class="table-scroll" role="region" tabindex="0" aria-label="Recent runs">
         <table class="table">
           <thead id="runs-head"></thead>
           <tbody id="run-rows"></tbody>
@@ -160,23 +169,24 @@
     <section id="tab-memory" aria-labelledby="tabbtn-memory" hidden>
       <div class="screen-head">
         <h2 class="title">Memory</h2>
-        <div class="row mem-filters">
-          <input id="mem-search" type="search" class="input mem-search" placeholder="Search memories…" aria-label="Search memories">
-          <select id="mem-scope" class="select" aria-label="Filter by scope"><option value="">All scopes</option></select>
-          <select id="mem-kind" class="select" aria-label="Filter by kind">
-            <option value="">All kinds</option>
-            <option value="reuse">reuse</option>
-            <option value="ruling">ruling</option>
-            <option value="pitfall">pitfall</option>
-            <option value="decision">decision</option>
-          </select>
-          <label class="row mem-check"><input id="mem-history" type="checkbox"><span class="caption">History</span></label>
+        <div class="head-actions">
+          <button id="rebuild-memory" type="button" class="btn btn--quiet btn--sm">Rebuild index</button>
+          <button id="new-memory" type="button" class="btn btn--sm">New memory</button>
         </div>
-        <span class="spacer"></span>
-        <button id="rebuild-memory" type="button" class="btn btn--quiet btn--sm">Rebuild index</button>
-        <button id="new-memory" type="button" class="btn btn--sm">New memory</button>
       </div>
-      <div class="table-scroll" tabindex="0" aria-label="Canonical memories">
+      <div class="screen-bar mem-filters">
+        <input id="mem-search" type="search" class="input mem-search" placeholder="Search memories…" aria-label="Search memories">
+        <select id="mem-scope" class="select" aria-label="Filter by scope"><option value="">All scopes</option></select>
+        <select id="mem-kind" class="select" aria-label="Filter by kind">
+          <option value="">All kinds</option>
+          <option value="reuse">reuse</option>
+          <option value="ruling">ruling</option>
+          <option value="pitfall">pitfall</option>
+          <option value="decision">decision</option>
+        </select>
+        <label class="row mem-check"><input id="mem-history" type="checkbox"><span class="caption">History</span></label>
+      </div>
+      <div class="table-scroll" role="region" tabindex="0" aria-label="Canonical memories">
         <table class="table">
           <thead>
             <tr>
@@ -200,33 +210,41 @@
 
     <section id="tab-config" class="config-screen" aria-labelledby="tabbtn-config" hidden>
       <div class="screen-head">
-        <h2 class="title">Config</h2>
-        <span id="cfg-status" class="tag" role="status">Loading…</span>
+        <div class="head-lead">
+          <h2 class="title">Config</h2>
+          <span id="cfg-status" class="tag" role="status">Loading…</span>
+        </div>
+        <div class="head-actions">
+          <button id="cfg-rescan" type="button" class="btn btn--quiet btn--sm">Rescan binaries</button>
+          <button id="cfg-discard" type="button" class="btn btn--quiet btn--sm" disabled>Discard</button>
+          <button id="cfg-save" type="button" class="btn btn--sm" disabled>Save &amp; apply</button>
+        </div>
+      </div>
+      <div class="screen-bar screen-bar--tabs">
         <div id="cfg-tabs" class="seg" role="tablist" aria-label="Configuration sections">
           <button id="cfg-tab-agents" type="button" role="tab" aria-selected="true">Agents &amp; Instructions</button>
           <button id="cfg-tab-clis" type="button" role="tab" aria-selected="false" tabindex="-1">CLIs &amp; Binaries</button>
           <button id="cfg-tab-shared" type="button" role="tab" aria-selected="false" tabindex="-1">Shared Rules</button>
           <button id="cfg-tab-project" type="button" role="tab" aria-selected="false" tabindex="-1">Project &amp; Repos</button>
         </div>
-        <span class="spacer"></span>
-        <button id="cfg-rescan" type="button" class="btn btn--quiet btn--sm">Rescan binaries</button>
-        <button id="cfg-discard" type="button" class="btn btn--quiet btn--sm" disabled>Discard</button>
-        <button id="cfg-save" type="button" class="btn btn--sm" disabled>Save &amp; apply</button>
       </div>
       <div id="cfg-body" class="cfg-body"></div>
     </section>
 
     <section id="tab-terminal" class="terminal-screen" aria-labelledby="tabbtn-terminal" hidden>
       <div class="screen-head">
-        <h2 class="title">Terminal</h2>
-        <span id="term-host" class="tag"></span>
-        <div id="term-tabs" class="seg" role="tablist" aria-label="Terminal sessions"></div>
-        <span class="spacer"></span>
-        <label for="term-cwd" class="vh">Working directory for new shell</label>
-        <select id="term-cwd" class="select term-cwd"></select>
-        <button id="term-new" type="button" class="btn btn--sm">New shell</button>
-        <button id="term-ctrlc" type="button" class="btn btn--quiet btn--sm">Ctrl+C</button>
-        <button id="term-close" type="button" class="btn btn--quiet btn--sm">Close shell</button>
+        <div class="head-lead">
+          <h2 class="title">Terminal</h2>
+          <span id="term-host" class="tag"></span>
+          <div id="term-tabs" class="seg" role="tablist" aria-label="Terminal sessions"></div>
+        </div>
+        <div class="head-actions term-actions">
+          <label for="term-cwd" class="vh">Working directory for new shell</label>
+          <select id="term-cwd" class="select term-cwd"></select>
+          <button id="term-new" type="button" class="btn btn--sm">New shell</button>
+          <button id="term-ctrlc" type="button" class="btn btn--quiet btn--sm">Ctrl+C</button>
+          <button id="term-close" type="button" class="btn btn--quiet btn--sm">Close shell</button>
+        </div>
       </div>
       <div class="term-stage">
         <div class="term-meta spread">
@@ -251,7 +269,7 @@
   </main>
 </div>
 
-<dialog id="modal" class="dialog" aria-labelledby="modal-title">
+<dialog id="modal" class="dialog" closedby="any" aria-labelledby="modal-title">
   <div class="spread dialog-head">
     <h2 id="modal-title"></h2>
     <button id="modal-close" type="button" class="btn btn--quiet btn--icon" aria-label="Close">

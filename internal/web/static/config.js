@@ -319,16 +319,24 @@
     }
   }
 
+  function compactVersion(v) {
+    const line = String(v || '').split(/\r?\n/)[0].trim();
+    if (!line || /no such file|error:|permission denied|exception/i.test(line)) return '';
+    return line.length > 26 ? line.slice(0, 25) + '…' : line;
+  }
+
   function statusTag(st) {
-    if (st.busy) return h('span', { class: 'tag', 'data-status': 'running' }, 'Testing…');
+    if (st.busy) return h('span', { class: 'tag cfg-status-tag', 'data-status': 'running' }, 'Testing…');
     if (st.found === true) {
-      return h('span', { class: 'tag', 'data-status': 'done', title: st.path || '' },
-        st.version ? `Found · ${st.version}` : 'Found');
+      const ver = compactVersion(st.version);
+      const tip = [st.path, st.version].filter(Boolean).join(' — ');
+      return h('span', { class: 'tag cfg-status-tag', 'data-status': 'done', title: tip },
+        ver ? `Found · ${ver}` : 'Found');
     }
     if (st.found === false) {
-      return h('span', { class: 'tag', 'data-status': 'failed', title: st.error || '' }, 'Not found');
+      return h('span', { class: 'tag cfg-status-tag', 'data-status': 'failed', title: st.error || '' }, 'Not found');
     }
-    return h('span', { class: 'tag' }, st.label || 'Unchecked');
+    return h('span', { class: 'tag cfg-status-tag' }, st.label || 'Unchecked');
   }
 
   function field(labelText, control, hintText) {
@@ -515,9 +523,9 @@
     const clis = allConfiguredCLIs();
 
     const list = h('aside', { class: 'cfg-roster', 'aria-label': 'Configured agents' },
-      h('div', { class: 'spread' },
+      h('div', { class: 'spread cfg-roster-head' },
         h('h3', { class: 'card-head' }, `Team Roster (${agents.length})`),
-        h('button', { type: 'button', class: 'btn btn--sm', onclick: addAgent }, '+ Add agent')),
+        h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: addAgent }, '+ Add agent')),
       h('div', { class: 'cfg-agent-items' }, agents.map((a, i) => {
         const st = cliBinaryStatus(a.cli, a.binary);
         const active = i === C.selectedAgentIdx;
@@ -697,12 +705,12 @@
 
     const editor = h('div', { class: 'cfg-agent-editor stack' },
       h('section', { class: 'card stack' },
-        h('div', { class: 'spread' },
-          h('div', { class: 'row' },
+        h('div', { class: 'cfg-editor-head' },
+          h('div', { class: 'row cfg-editor-title' },
             h('span', { class: 'station-no' }, String(C.selectedAgentIdx + 1).padStart(2, '0')),
             h('h3', { class: 'cfg-section-title' }, '@' + (sel.id || 'new-agent')),
             statusTag(binSt)),
-          h('div', { class: 'row' },
+          h('div', { class: 'cfg-editor-actions' },
             h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => duplicateAgent(C.selectedAgentIdx) }, 'Duplicate'),
             h('button', { type: 'button', class: 'btn btn--danger btn--sm', disabled: agents.length <= 1, onclick: () => removeAgent(C.selectedAgentIdx) }, 'Remove'))),
         h('div', { class: 'cfg-grid-3' },
@@ -883,13 +891,13 @@
       });
 
       return h('article', { class: 'card stack cfg-cli-card' },
-        h('div', { class: 'spread' },
-          h('div', { class: 'row' },
+        h('div', { class: 'cfg-editor-head' },
+          h('div', { class: 'row cfg-editor-title' },
             h('strong', { class: 'cfg-cli-name' }, cli.label),
             h('span', { class: 'tag' }, cli.id),
             h('span', { class: 'tag' }, cli.builtin ? 'built-in' : 'custom'),
             statusTag(st)),
-          h('div', { class: 'row' },
+          h('div', { class: 'cfg-editor-actions' },
             inUseBy.length > 0 && h('span', { class: 'caption' }, 'Used by ' + inUseBy.join(', ')),
             cli.builtin && cli.overridden && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => removeCLIOverride(cli.id) }, 'Reset default'),
             !cli.builtin && h('button', {
@@ -1044,15 +1052,16 @@
             mc ? `${mc} model${mc === 1 ? '' : 's'}` : '',
             ac ? `${ac} agent${ac === 1 ? '' : 's'}` : '',
           ].filter(Boolean).join(' · ');
+          const ver = compactVersion(b.version);
           return h('div', { class: 'cfg-detected-card' },
-            h('div', { class: 'spread' },
+            h('div', { class: 'cfg-detected-head' },
               h('strong', null, b.label || b.id),
-              h('span', { class: 'tag', 'data-status': 'done' }, b.version || 'Found')),
+              h('span', { class: 'tag cfg-status-tag', 'data-status': 'done', title: b.version || b.path || '' }, ver || 'Found')),
             h('span', { class: 'caption cfg-mono' }, b.path),
             metaSummary && h('span', { class: 'caption' }, metaSummary + ' from binary'),
             h('button', {
               type: 'button',
-              class: 'btn btn--sm',
+              class: 'btn btn--quiet btn--sm',
               onclick: () => {
                 upsertCLI({
                   id: b.id,

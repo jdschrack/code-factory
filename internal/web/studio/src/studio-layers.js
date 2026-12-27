@@ -25,21 +25,26 @@ export class StudioLayers extends LitElement {
 
   static styles = css`
     :host {
-      --_bg: var(--panel, #faf9f6);
-      --_ground: var(--ground, #f1f0ec);
-      --_sunken: var(--sunken, #e6e5df);
-      --_ink: var(--ink, #14161a);
-      --_muted: var(--muted, #555b63);
-      --_rule: var(--rule, #d3d2cb);
-      --_rule-strong: var(--rule-strong, #8f8e88);
-      --_accent: var(--accent, #f0500f);
-      --_on-accent: var(--on-accent, #14161a);
-      --_info: var(--info, #2456c9);
-      --_info-tint: var(--info-tint, #dde6f8);
-      --_bad: var(--bad, #b3261e);
-      --_bad-tint: var(--bad-tint, #f6dcd8);
+      --_bg: var(--panel, #ffffff);
+      --_ground: var(--ground, #f5f4f0);
+      --_sunken: var(--sunken, #eeede7);
+      --_ink: var(--ink, #18181b);
+      --_muted: var(--muted, #5c5c66);
+      --_rule: var(--rule, #e4e2db);
+      --_rule-strong: var(--rule-strong, #cfccc2);
+      --_accent: var(--accent, #d9480f);
+      --_accent-soft: var(--accent-soft, #fff1e8);
+      --_accent-text: var(--accent-text, #b83a08);
+      --_on-accent: var(--on-accent, #ffffff);
+      --_info: var(--info, #2255c4);
+      --_info-tint: var(--info-tint, #e8effd);
+      --_bad: var(--bad, #c92a2a);
+      --_bad-tint: var(--bad-tint, #fdeaea);
       --_mono: var(--mono, ui-monospace, "SF Mono", Menlo, monospace);
-      --_radius: var(--radius, 2px);
+      --_sans: var(--sans, "Figtree", system-ui, sans-serif);
+      --_radius: var(--radius, 8px);
+      --_radius-sm: var(--radius-sm, 6px);
+      --_shadow-xs: var(--shadow-xs, 0 1px 2px rgb(24 24 27 / 0.05));
       display: flex;
       flex-direction: column;
       height: 100%;
@@ -47,6 +52,7 @@ export class StudioLayers extends LitElement {
       background: var(--_bg);
       border-right: 1px solid var(--_rule);
       color: var(--_ink);
+      font-family: var(--_sans);
       font-size: 0.8125rem;
     }
     button, input { font: inherit; color: inherit; }
@@ -60,20 +66,21 @@ export class StudioLayers extends LitElement {
       overflow-x: auto;
       scrollbar-width: none;
       border-bottom: 1px solid var(--_rule);
+      background: var(--_sunken);
       padding: 4px;
-      gap: 4px;
+      gap: 3px;
     }
     .subtabs::-webkit-scrollbar { display: none; }
     .subtabs button {
       flex: 1 0 auto;
       border: 0;
       background: transparent;
-      min-height: 36px;
+      min-height: 32px;
       padding: 4px 8px;
-      border-radius: var(--_radius);
+      border-radius: var(--_radius-sm);
       cursor: pointer;
       font-weight: 600;
-      font-size: 0.75rem;
+      font-size: 0.78rem;
       color: var(--_muted);
       display: inline-flex;
       align-items: center;
@@ -82,12 +89,12 @@ export class StudioLayers extends LitElement {
       white-space: nowrap;
     }
     .subtabs button:hover {
-      background: var(--_sunken);
       color: var(--_ink);
     }
     .subtabs button[aria-selected="true"] {
-      background: var(--_ink);
-      color: var(--_ground);
+      background: var(--_bg);
+      color: var(--_ink);
+      box-shadow: var(--_shadow-xs);
     }
     .search-wrap {
       display: flex;
@@ -113,12 +120,10 @@ export class StudioLayers extends LitElement {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 8px 10px 4px;
-      font-family: var(--_mono);
-      font-size: 0.6875rem;
+      padding: 10px 10px 4px;
+      font-family: var(--_sans);
+      font-size: 0.75rem;
       font-weight: 600;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
       color: var(--_muted);
     }
     .mini-btn {
@@ -175,9 +180,9 @@ export class StudioLayers extends LitElement {
     }
     .page-pill:hover { background: var(--_sunken); }
     .page-pill[aria-current="page"] {
-      background: var(--_ink);
-      color: var(--_ground);
-      border-color: var(--_ink);
+      background: var(--_accent-soft);
+      color: var(--_accent-text);
+      border-color: color-mix(in oklch, var(--_accent) 40%, transparent);
     }
     .scroll {
       flex: 1;
@@ -216,9 +221,9 @@ export class StudioLayers extends LitElement {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 0.6875rem;
+      font-size: 0.625rem;
       font-family: var(--_mono);
-      padding: 1px 5px;
+      padding: 1px 4px;
       border-radius: var(--_radius);
       background: var(--_sunken);
       color: var(--_muted);
@@ -247,8 +252,7 @@ export class StudioLayers extends LitElement {
       flex: none;
     }
     .tree-item:hover .row-actions,
-    .tree-item:focus-within .row-actions,
-    .tree-item:has(.tree-row[data-selected="true"]) .row-actions {
+    .tree-item:focus-within .row-actions {
       display: flex;
     }
     .icon-btn {

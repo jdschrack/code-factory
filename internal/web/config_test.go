@@ -138,3 +138,42 @@ func TestConfigEndpointsSaveReloadAndProbe(t *testing.T) {
 		t.Fatalf("binaries count = %d, want >= 4", len(bins))
 	}
 }
+
+func TestConfigCheckRepo(t *testing.T) {
+	t.Cleanup(func() { _ = agents.Use(agents.TestConfig()) })
+	f := newFixture(t)
+
+	// Missing path returns 400.
+	f.want(400, "POST", "/api/config/check-repo", `{"slot":"app","path":"  "}`)
+
+	// Non-existent path reports exists=false, is_git=false.
+	missing := f.want(200, "POST", "/api/config/check-repo", `{"slot":"app","path":"does-not-exist"}`)
+	if missing["exists"] != false || missing["is_git"] != false {
+		t.Fatalf("missing repo check = %v", missing)
+	}
+	if abs, _ := missing["abs"].(string); abs == "" {
+		t.Fatalf("expected resolved abs path, got %v", missing)
+	}
+
+	// Plain directory without .git reports exists=true, is_git=false.
+	plainDir := filepath.Join(t.TempDir(), "plain")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plainRaw, _ := json.Marshal(map[string]string{"slot": "docs", "path": plainDir})
+	plain := f.want(200, "POST", "/api/config/check-repo", string(plainRaw))
+	if plain["exists"] != true || plain["is_git"] != false {
+		t.Fatalf("plain dir check = %v", plain)
+	}
+
+	// Directory with .git reports exists=true, is_git=true.
+	gitDir := filepath.Join(t.TempDir(), "myrepo")
+	if err := os.MkdirAll(filepath.Join(gitDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRaw, _ := json.Marshal(map[string]string{"slot": "app", "path": gitDir})
+	gitRes := f.want(200, "POST", "/api/config/check-repo", string(gitRaw))
+	if gitRes["exists"] != true || gitRes["is_git"] != true || gitRes["abs"] != gitDir {
+		t.Fatalf("git repo check = %v", gitRes)
+	}
+}

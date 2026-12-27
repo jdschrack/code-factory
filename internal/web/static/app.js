@@ -55,7 +55,11 @@ async function api(method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   }).catch(() => { throw new Error('Can\u2019t reach the factory. Is it still running?'); });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `The factory couldn\u2019t do that (${res.status} ${res.statusText}).`);
+  if (!res.ok) {
+    const err = new Error(data.error || `The factory couldn\u2019t do that (${res.status} ${res.statusText}).`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -162,7 +166,7 @@ function formDialog(title, action, submit, ...fields) {
   openModal(title, form);
 }
 
-// ---- Routing: the URL hash is "#<tab>", "#chat/<channel>" or "#agents/<agent>", so a refresh or a bookmark lands on the same screen ----
+// ---- Routing: the URL hash is "#<tab>", "#chat/<channel>", "#agents/<agent>" or "#config/<section>", so a refresh or a bookmark lands on the same screen ----
 
 const activeChannel = () => S.channels.find(c => c.id === S.active);
 const nearBottom = (el, px) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
@@ -171,16 +175,19 @@ const nearBottom = (el, px) => el.scrollHeight - el.scrollTop - el.clientHeight 
 function hashParts() {
   try {
     const parts = location.hash.slice(1).split('/').map(decodeURIComponent);
-    // Only Chat and Agents take a suffix: "#runs/x" is not a valid address.
-    if (TABS.includes(parts[0]) && parts.length <= (['chat', 'agents'].includes(parts[0]) ? 2 : 1)) return parts;
+    // Only Chat, Agents and Config take a suffix: "#runs/x" is not a valid address.
+    if (TABS.includes(parts[0]) && parts.length <= (['chat', 'agents', 'config'].includes(parts[0]) ? 2 : 1)) return parts;
   } catch { /* a hand-edited bookmark with a broken % escape */ }
   return ['chat', 'general'];
 }
 
 function writeHash() {
   const ch = activeChannel();
+  const cfgSub = window.FactoryConfig?.getSubtab?.() || 'agents';
   const hash = S.tab === 'chat' && ch ? 'chat/' + encodeURIComponent(ch.name)
-    : S.tab === 'agents' ? 'agents/' + S.selAgent : S.tab;
+    : S.tab === 'agents' ? 'agents/' + S.selAgent
+    : S.tab === 'config' ? 'config/' + cfgSub
+    : S.tab;
   if (location.hash.slice(1) !== hash) location.hash = hash;
 }
 
@@ -200,6 +207,10 @@ function route() {
     if (ch && ch.id !== S.active) selectChannel(ch.id);
   }
   if (tab === 'agents' && S.agents.some(a => a.meta.id === name)) S.selAgent = name;
+  if (tab === 'config') {
+    const sub = ['agents', 'clis', 'shared', 'project'].includes(name) ? name : 'agents';
+    window.FactoryConfig?.setSubtab?.(sub, { fromRoute: true });
+  }
   if (tab !== S.tab) switchTab(tab);
   if (tab === 'agents') renderAgents();
 }
@@ -1565,7 +1576,7 @@ async function boot() {
     studio.addEventListener('studio-toast', e => toast(e.detail.message, e.detail.error));
     studio.addEventListener('studio-docs-changed', e => setCount('design', e.detail.count || 0));
   }
-  window.FactoryConfig?.setup?.({ api, h, $, toast, fail, formDialog, setCount, reloadBootstrap });
+  window.FactoryConfig?.setup?.({ api, h, $, toast, fail, formDialog, setCount, reloadBootstrap, go, writeHash, stop });
   window.FactoryTerminal?.setup?.({ api, h, $, toast, fail, formDialog, setCount, token: TOKEN });
 
   try {

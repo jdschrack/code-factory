@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit';
-import { FRAME_PRESETS, UI_CLASSES, UI_COLOR_GROUPS, allFrames, findFrame, findNode } from './model.js';
+import { FRAME_PRESETS, UI_CLASSES, UI_COLOR_GROUPS, allFrames, findFrame, findNode, formatAuditRule } from './model.js';
 import { studioApi } from './api.js';
 import { icon } from './icons.js';
 
@@ -187,6 +187,25 @@ export class StudioInspector extends LitElement {
       color: var(--_muted);
       display: flex;
       justify-content: space-between;
+    }
+    .id-badge {
+      font-family: var(--_mono);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      color: var(--_muted);
+      background: var(--_sunken);
+      border: 1px solid var(--_rule);
+      border-radius: var(--_radius-sm);
+      padding: 1px 6px;
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .finding-target {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--_ink);
     }
     label.field {
       display: flex;
@@ -584,6 +603,13 @@ export class StudioInspector extends LitElement {
     }
   }
 
+  _submitReply(commentId) {
+    const txt = (this._replyDrafts[commentId] || '').trim();
+    if (!txt) return;
+    this._emit('reply-comment', { commentId, body: txt });
+    this._replyDrafts = { ...this._replyDrafts, [commentId]: '' };
+  }
+
   _setVariant(node, kind, variant) {
     const cur = new Set(node.classes || []);
     if (kind === 'button') {
@@ -703,11 +729,11 @@ export class StudioInspector extends LitElement {
             `) : ''}
           </div>
           <label class="field">Name
-            <input type="text" .value=${n.name || ''} @change=${e => this._emit('patch-node', { nodeId: n.id, patch: { name: e.target.value } })}>
+            <input type="text" .value=${n.name || ''} @input=${e => this._emit('patch-node', { nodeId: n.id, patch: { name: e.target.value }, coalesceKey: `node-name:${n.id}` })}>
           </label>
           ${!n.children?.length && !['divider', 'ellipse', 'input'].includes(n.kind) ? html`
             <label class="field">Text
-              <textarea rows="2" placeholder="Double-click on canvas or edit here…" .value=${n.text || ''} @input=${e => this._emit('patch-node', { nodeId: n.id, patch: { text: e.target.value } })}></textarea>
+              <textarea rows="2" placeholder="Double-click on canvas or edit here…" .value=${n.text || ''} @input=${e => this._emit('patch-node', { nodeId: n.id, patch: { text: e.target.value }, coalesceKey: `node-text:${n.id}` })}></textarea>
             </label>
           ` : ''}
         </div>
@@ -937,9 +963,12 @@ export class StudioInspector extends LitElement {
       return html`
         ${blueprintHeader}
         <div class="group">
-          <div class="group-title">Frame · ${f.id}</div>
+          <div class="group-title">
+            <span>Frame</span>
+            <span class="id-badge" title="Frame ID: ${f.id}">${f.id}</span>
+          </div>
           <label class="field">Frame name
-            <input type="text" .value=${f.name || ''} @change=${e => this._emit('patch-frame', { frameId: f.id, patch: { name: e.target.value } })}>
+            <input type="text" .value=${f.name || ''} @input=${e => this._emit('patch-frame', { frameId: f.id, patch: { name: e.target.value }, coalesceKey: `frame-name:${f.id}` })}>
           </label>
           <div class="row2">
             <label class="field">Width (px)
@@ -1155,13 +1184,14 @@ export class StudioInspector extends LitElement {
                 placeholder="Reply…"
                 .value=${this._replyDrafts[c.id] || ''}
                 @input=${e => { this._replyDrafts = { ...this._replyDrafts, [c.id]: e.target.value }; }}
+                @keydown=${e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    this._submitReply(c.id);
+                  }
+                }}
               >
-              <button type="button" class="btn" @click=${() => {
-                const txt = (this._replyDrafts[c.id] || '').trim();
-                if (!txt) return;
-                this._emit('reply-comment', { commentId: c.id, body: txt });
-                this._replyDrafts = { ...this._replyDrafts, [c.id]: '' };
-              }}>Reply</button>
+              <button type="button" class="btn" @click=${() => this._submitReply(c.id)}>Reply</button>
             </div>
           </div>
         `)}
@@ -1184,9 +1214,10 @@ export class StudioInspector extends LitElement {
             <button type="button" class="finding" @click=${() => this._emit('focus-target', { targetId: f.target_id })}>
               <span class="finding-head">
                 <span class="sev-badge" data-sev=${f.severity}>${f.severity}</span>
-                <strong>${f.target_name}</strong>
+                <strong>${formatAuditRule(f.rule)}</strong>
               </span>
-              <span class="muted">[${f.rule}] ${f.message}</span>
+              ${f.target_name ? html`<span class="finding-target">${f.target_name}</span>` : ''}
+              <span class="muted">${f.message}</span>
             </button>
           `)}
         ` : ''}

@@ -2,11 +2,14 @@ import { LitElement, html, css } from 'lit';
 import {
   CANVAS_TOOLS,
   FRAME_PRESETS,
+  INSERT_TOOLS,
+  PRIMARY_TOOLS,
   buildBlockWorkbenchDoc,
   buildComponentWorkbenchDoc,
   canAcceptChildren,
   cloneDoc,
   cloneNodeWithFreshIds,
+  computeSmartPinCoords,
   countComponentInstances,
   createDrawnNode,
   findBlock,
@@ -16,6 +19,7 @@ import {
   findNodeInBlock,
   findNodeInComponent,
   findPage,
+  getCanvasTool,
   insertNodeRelative,
   instantiateBlock,
   instantiateComponent,
@@ -24,6 +28,7 @@ import {
   makeComponentFromNode,
   moveNodeRelative,
   nextFramePosition,
+  nudgeNodeStyle,
   presetByKey,
   slugifyTag,
   syncComponentInstances,
@@ -52,7 +57,11 @@ export class FactoryDesignStudio extends LitElement {
     _panX: { state: true },
     _panY: { state: true },
     _status: { state: true },
+    _statusTitle: { state: true },
+    _statusTone: { state: true },
     _liveBadge: { state: true },
+    _saveError: { state: true },
+    _conflict: { state: true },
     _undoCount: { state: true },
     _redoCount: { state: true },
     _blockUndoCount: { state: true },
@@ -60,6 +69,8 @@ export class FactoryDesignStudio extends LitElement {
     _newDialogOpen: { state: true },
     _newDocName: { state: true },
     _newDocStarter: { state: true },
+    _renameDocModal: { state: true },
+    _renamePageModal: { state: true },
     _pendingPin: { state: true },
     _pendingPinBody: { state: true },
     _pendingPinChannel: { state: true },
@@ -72,6 +83,7 @@ export class FactoryDesignStudio extends LitElement {
     _blockModal: { state: true },
     _fileMenuOpen: { state: true },
     _zoomMenuOpen: { state: true },
+    _insertMenuOpen: { state: true },
     _mobilePane: { state: true }, // 'canvas' | 'layers' | 'inspector'
     _showLeft: { state: true },
     _showRight: { state: true },
@@ -97,6 +109,8 @@ export class FactoryDesignStudio extends LitElement {
       --_on-accent: var(--on-accent, #ffffff);
       --_ok: var(--ok, #157347);
       --_ok-tint: var(--ok-tint, #e6f5ec);
+      --_warn: var(--warn, #9a6000);
+      --_warn-tint: var(--warn-tint, #fcf0d6);
       --_bad: var(--bad, #c92a2a);
       --_bad-tint: var(--bad-tint, #fdeaea);
       --_scrim: var(--scrim, rgb(24 24 27 / 0.45));
@@ -131,12 +145,12 @@ export class FactoryDesignStudio extends LitElement {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr) auto;
       align-items: center;
-      gap: 8px;
-      min-height: 52px;
-      padding: 8px 12px;
+      gap: 6px;
+      min-height: 48px;
+      padding: 6px 10px;
       border-bottom: 1px solid var(--_rule);
       background: var(--_bg);
-      font-size: 0.8125rem;
+      font-size: 0.78rem;
       position: relative;
       z-index: 30;
     }
@@ -146,9 +160,9 @@ export class FactoryDesignStudio extends LitElement {
       gap: 4px;
       min-width: 0;
     }
-    .nav-center { justify-content: center; gap: 8px; }
+    .nav-center { justify-content: center; gap: 6px; }
     .nav-right { justify-content: flex-end; flex-wrap: nowrap; }
-    .nav-sep { width: 1px; height: 22px; background: var(--_rule); margin: 0 2px; flex: none; }
+    .nav-sep { width: 1px; height: 20px; background: var(--_rule); margin: 0 2px; flex: none; }
 
     .tool-strip {
       display: inline-flex;
@@ -156,45 +170,64 @@ export class FactoryDesignStudio extends LitElement {
       gap: 2px;
       background: var(--_sunken);
       border: 1px solid var(--_rule);
-      padding: 3px;
+      padding: 2px;
       border-radius: var(--_radius);
-      max-width: 100%;
-      overflow-x: auto;
-      scrollbar-width: none;
+      overflow: visible;
+      flex: none;
     }
-    .tool-strip::-webkit-scrollbar { display: none; }
-    .tool-strip button {
+    .tool-strip > button,
+    .tool-strip .tool-trigger {
       border: 0;
       background: transparent;
-      min-width: 30px;
-      min-height: 30px;
-      padding: 0 5px;
+      min-height: 28px;
+      padding: 0 7px;
       border-radius: var(--_radius-sm);
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      gap: 4px;
+      font-size: 0.78rem;
+      font-weight: 600;
       color: var(--_muted);
       cursor: pointer;
       flex: none;
+      box-shadow: none;
       transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
-    .tool-strip button:hover { background: var(--_bg); color: var(--_ink); }
-    .tool-strip button[aria-pressed="true"] {
+    .tool-strip > button:hover,
+    .tool-strip .tool-trigger:hover { background: var(--_bg); color: var(--_ink); }
+    .tool-strip > button[aria-pressed="true"],
+    .tool-strip .tool-trigger[aria-pressed="true"] {
       background: var(--_bg);
       color: var(--_accent-text);
       box-shadow: var(--_shadow-xs);
     }
+    .tool-kbd {
+      font-family: var(--_mono);
+      font-size: 0.6875rem;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: var(--_radius-sm);
+      background: var(--_sunken);
+      border: 1px solid var(--_rule-strong);
+      color: var(--_muted);
+    }
+    .dropdown button[aria-checked="true"] {
+      background: var(--_accent-soft);
+      color: var(--_accent-text);
+      font-weight: 700;
+    }
 
     .doc-select {
       font-weight: 600;
-      font-size: 0.8125rem;
-      min-width: 132px;
-      max-width: 240px;
-      min-height: 34px;
+      font-size: 0.78rem;
+      min-width: 112px;
+      max-width: 196px;
+      min-height: 32px;
       border: 1px solid var(--_rule-strong);
       border-radius: var(--_radius);
       background: var(--_bg);
-      padding: 4px 10px;
+      padding: 3px 8px;
       box-shadow: var(--_shadow-xs);
       cursor: pointer;
     }
@@ -255,13 +288,13 @@ export class FactoryDesignStudio extends LitElement {
       border: 1px solid var(--_rule-strong);
       background: var(--_bg);
       border-radius: var(--_radius);
-      min-height: 34px;
-      padding: 4px 10px;
+      min-height: 32px;
+      padding: 3px 8px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      font-size: 0.8125rem;
+      gap: 4px;
+      font-size: 0.78rem;
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
@@ -270,7 +303,7 @@ export class FactoryDesignStudio extends LitElement {
       transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
     }
     .toolbar button.icon-btn {
-      min-width: 34px;
+      min-width: 32px;
       padding: 0;
     }
     .toolbar button:hover:not(:disabled) { background: var(--_hover); }
@@ -286,7 +319,7 @@ export class FactoryDesignStudio extends LitElement {
       color: var(--_on-accent);
       border-color: transparent;
       font-weight: 600;
-      padding: 4px 12px;
+      padding: 3px 10px;
     }
     .toolbar .play-btn:hover {
       background: var(--_accent-hover);
@@ -297,7 +330,7 @@ export class FactoryDesignStudio extends LitElement {
       display: inline-flex;
       background: var(--_sunken);
       border: 1px solid var(--_rule);
-      padding: 3px;
+      padding: 2px;
       border-radius: var(--_radius);
       gap: 2px;
       flex: none;
@@ -305,11 +338,11 @@ export class FactoryDesignStudio extends LitElement {
     .seg button {
       border: 0;
       background: transparent;
-      min-height: 28px;
-      padding: 2px 10px;
+      min-height: 26px;
+      padding: 2px 8px;
       border-radius: var(--_radius-sm);
       font-weight: 600;
-      font-size: 0.8125rem;
+      font-size: 0.78rem;
       color: var(--_muted);
       box-shadow: none;
     }
@@ -320,23 +353,58 @@ export class FactoryDesignStudio extends LitElement {
       box-shadow: var(--_shadow-xs);
     }
 
-    .status-pill {
-      font-family: var(--_mono);
-      font-size: 0.6875rem;
-      color: var(--_muted);
-      padding: 4px 9px;
-      border-radius: var(--_radius);
-      background: var(--_sunken);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 170px;
+    .conflict-banner,
+    .save-error-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 8px 12px;
+      font-size: 0.8125rem;
+      border-bottom: 1px solid var(--_rule);
+      z-index: 25;
     }
-    .status-pill.live {
-      background: var(--_ok-tint);
-      color: var(--_ok);
+    .conflict-banner {
+      background: var(--_warn-tint);
+      color: var(--_warn);
+      border-bottom-color: color-mix(in oklch, var(--_warn) 35%, transparent);
+    }
+    .save-error-bar {
+      display: none;
+      background: var(--_bad-tint);
+      color: var(--_bad);
+      border-bottom-color: color-mix(in oklch, var(--_bad) 35%, transparent);
+    }
+    .conflict-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .conflict-banner button,
+    .save-error-bar button {
+      min-height: 30px;
+      padding: 4px 10px;
+      border-radius: var(--_radius-sm);
+      font-size: 0.78rem;
       font-weight: 600;
+      cursor: pointer;
     }
+    .conflict-banner .conflict-primary {
+      background: var(--_accent);
+      color: var(--_on-accent);
+      border: 1px solid transparent;
+    }
+    .conflict-banner .conflict-primary:hover { background: var(--_accent-hover); }
+    .conflict-banner .conflict-secondary,
+    .save-error-bar button {
+      background: var(--_bg);
+      color: var(--_ink);
+      border: 1px solid var(--_rule-strong);
+    }
+    .conflict-banner .conflict-secondary:hover,
+    .save-error-bar button:hover { background: var(--_sunken); }
 
     .mobile-switcher {
       display: none;
@@ -380,14 +448,10 @@ export class FactoryDesignStudio extends LitElement {
     .workspace.hide-left studio-layers { display: none; }
     .workspace.hide-right studio-inspector { display: none; }
 
-    @media (max-width: 96em) {
-      .status-pill { display: none; }
-    }
-
-    @media (max-width: 74em) {
+    @media (max-width: 78em) {
       .workspace {
-        --col-left: 252px;
-        --col-right: 280px;
+        --col-left: 248px;
+        --col-right: 284px;
       }
       .toolbar {
         display: flex;
@@ -403,7 +467,8 @@ export class FactoryDesignStudio extends LitElement {
     @media (max-width: 63.99em) {
       .toolbar button,
       .toolbar button.icon-btn,
-      .tool-strip button,
+      .tool-strip > button,
+      .tool-strip .tool-trigger,
       .doc-select,
       .dropdown button,
       .seg button,
@@ -411,19 +476,28 @@ export class FactoryDesignStudio extends LitElement {
       .secondary-btn,
       .danger-btn,
       .undo-banner button {
-        min-height: 44px;
+        min-height: 40px;
       }
-      .toolbar button.icon-btn,
-      .tool-strip button {
-        min-width: 44px;
+      .toolbar button.icon-btn {
+        min-width: 40px;
       }
     }
 
     @media (max-width: 47.99em) {
-      .desktop-only { display: none !important; }
+      .desktop-only,
+      .phone-hide { display: none !important; }
+      .save-error-bar { display: flex; }
       .mobile-switcher { display: flex; padding: 4px 8px; }
-      .mobile-switcher button { min-height: 40px; }
-      .toolbar { padding: 6px 8px; gap: 6px; }
+      .mobile-switcher button { min-height: 38px; }
+      .toolbar { padding: 5px 8px; gap: 5px; }
+      .toolbar button,
+      .toolbar button.icon-btn,
+      .tool-strip > button,
+      .tool-strip .tool-trigger,
+      .doc-select {
+        min-height: 36px;
+      }
+      .toolbar button.icon-btn { min-width: 36px; }
       .workspace {
         grid-template-columns: minmax(0, 1fr);
       }
@@ -435,10 +509,18 @@ export class FactoryDesignStudio extends LitElement {
       .workspace[data-mobile-pane="layers"] studio-layers { display: flex; }
       .workspace[data-mobile-pane="canvas"] studio-canvas { display: block; }
       .workspace[data-mobile-pane="inspector"] studio-inspector { display: flex; }
-      .nav-left { flex: 1 1 100%; order: 2; }
-      .nav-center { flex: 1 1 auto; order: 1; justify-content: flex-start; gap: 6px; }
-      .nav-right { flex: 0 1 auto; order: 1; justify-content: flex-end; flex-wrap: nowrap; overflow-x: auto; gap: 4px; }
-      .doc-select { min-width: 0; max-width: 100%; flex: 1 1 8rem; }
+      .nav-center { flex: 1 1 auto; order: 1; justify-content: flex-start; gap: 4px; }
+      .nav-right { flex: 0 0 auto; order: 1; justify-content: flex-end; gap: 4px; }
+      .nav-left { flex: 1 1 100%; order: 2; justify-content: space-between; gap: 4px; }
+      .nav-sep { display: none; }
+      .doc-select { min-width: 0; max-width: 100%; flex: 1 1 7rem; }
+      .tool-strip { flex: 1 1 auto; justify-content: space-between; }
+      .tool-strip > button,
+      .tool-strip .tool-trigger {
+        padding: 0 6px;
+        font-size: 0.72rem;
+        gap: 3px;
+      }
     }
 
     .undo-banner {

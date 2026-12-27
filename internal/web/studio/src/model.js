@@ -287,17 +287,82 @@ export function nextFramePosition(page) {
 }
 
 export const CANVAS_TOOLS = [
-  { id: 'select', label: 'Select', key: 'V', iconName: 'select', hint: 'Select, move & resize (V)' },
-  { id: 'hand', label: 'Pan', key: 'H', iconName: 'hand', hint: 'Pan canvas (H)' },
-  { id: 'frame', label: 'Frame', key: 'F', iconName: 'frame', hint: 'Drag to draw a new blank frame (F)' },
-  { id: 'rect', label: 'Rect', key: 'R', iconName: 'rect', hint: 'Drag to draw a box/panel (R)' },
-  { id: 'ellipse', label: 'Circle', key: 'O', iconName: 'ellipse', hint: 'Drag to draw an ellipse/circle (O)' },
-  { id: 'line', label: 'Line', key: 'L', iconName: 'line', hint: 'Drag to draw a divider/line (L)' },
-  { id: 'text', label: 'Text', key: 'T', iconName: 'text', hint: 'Click anywhere to type text (T)' },
-  { id: 'button', label: 'Button', key: 'B', iconName: 'button', hint: 'Click or drag to draw a button (B)' },
-  { id: 'input', label: 'Input', key: 'I', iconName: 'input', hint: 'Click or drag to draw an input (I)' },
-  { id: 'pin', label: 'Pin', key: 'P', iconName: 'pin', hint: 'Drop a comment pin for agents (P)' },
+  { id: 'select', label: 'Select', key: 'V', iconName: 'select', group: 'primary', hint: 'Select, move & resize (V)', actionHint: 'Click to select, drag to move' },
+  { id: 'frame', label: 'Frame', key: 'F', iconName: 'frame', group: 'primary', hint: 'Drag to draw a new blank frame (F)', actionHint: 'drag on canvas to draw a new frame' },
+  { id: 'text', label: 'Text', key: 'T', iconName: 'text', group: 'primary', hint: 'Click anywhere to type text (T)', actionHint: 'click on a frame to place text' },
+  { id: 'pin', label: 'Pin', key: 'P', iconName: 'pin', group: 'primary', hint: 'Drop a comment pin for agents (P)', actionHint: 'click anywhere to drop a comment pin' },
+  { id: 'rect', label: 'Rect', key: 'R', iconName: 'rect', group: 'insert', hint: 'Drag to draw a box/panel (R)', actionHint: 'drag on a frame to draw a panel' },
+  { id: 'ellipse', label: 'Circle', key: 'O', iconName: 'ellipse', group: 'insert', hint: 'Drag to draw an ellipse/circle (O)', actionHint: 'drag on a frame to draw a circle' },
+  { id: 'line', label: 'Line', key: 'L', iconName: 'line', group: 'insert', hint: 'Drag to draw a divider/line (L)', actionHint: 'drag on a frame to draw a line' },
+  { id: 'button', label: 'Button', key: 'B', iconName: 'button', group: 'insert', hint: 'Click or drag to draw a button (B)', actionHint: 'drag on a frame to place a button' },
+  { id: 'input', label: 'Input', key: 'I', iconName: 'input', group: 'insert', hint: 'Click or drag to draw an input (I)', actionHint: 'drag on a frame to place an input' },
+  { id: 'hand', label: 'Pan', key: 'H', iconName: 'hand', group: 'insert', hint: 'Pan canvas (H)', actionHint: 'drag anywhere to move the canvas' },
 ];
+
+export const PRIMARY_TOOLS = CANVAS_TOOLS.filter(t => t.group === 'primary');
+export const INSERT_TOOLS = CANVAS_TOOLS.filter(t => t.group === 'insert');
+
+export function getCanvasTool(toolId) {
+  return CANVAS_TOOLS.find(t => t.id === toolId) || CANVAS_TOOLS[0];
+}
+
+export const AUDIT_RULE_LABELS = {
+  'touch-target': 'Touch target too small',
+  'a11y-label': 'Missing accessible label',
+  'design-tokens': 'Hardcoded color',
+  'prototype-link': 'Broken prototype link',
+  'open-comment': 'Open comment pin',
+};
+
+export function formatAuditRule(rule) {
+  if (!rule) return 'Design check';
+  if (AUDIT_RULE_LABELS[rule]) return AUDIT_RULE_LABELS[rule];
+  return String(rule).replace(/[-_]+/g, ' ').replace(/^\w/, c => c.toUpperCase());
+}
+
+export function computeSmartPinCoords(doc, pageId, selectedFrameId, selectedNodeId) {
+  const page = findPage(doc, pageId);
+  const frameHit = selectedFrameId ? findFrame(doc, selectedFrameId) : null;
+  const frame = frameHit?.frame || page?.frames?.[0] || null;
+  if (!frame) return { x: 60, y: 60 };
+
+  const fx = Number(frame.x) || 0;
+  const fy = Number(frame.y) || 0;
+  const fw = Number(frame.width) || 390;
+  const existingOnFrame = (doc?.comments || []).filter(c => c.frame_id === frame.id).length;
+  const stagger = (existingOnFrame % 6) * 28;
+
+  if (selectedNodeId) {
+    const nodeHit = findNode(doc, selectedNodeId);
+    if (nodeHit && nodeHit.frame.id === frame.id) {
+      const left = Number.parseFloat(nodeHit.node.style?.left);
+      const top = Number.parseFloat(nodeHit.node.style?.top);
+      if (Number.isFinite(left) && Number.isFinite(top)) {
+        return {
+          x: Math.round(fx + left + 24 + stagger),
+          y: Math.round(fy + top + 24 + stagger),
+        };
+      }
+    }
+  }
+
+  return {
+    x: Math.round(fx + Math.min(48, fw / 4) + stagger),
+    y: Math.round(fy + 48 + stagger),
+  };
+}
+
+export function nudgeNodeStyle(node, dx, dy) {
+  const curLeft = Number.parseFloat(node?.style?.left);
+  const curTop = Number.parseFloat(node?.style?.top);
+  const nextLeft = Math.round((Number.isFinite(curLeft) ? curLeft : 0) + dx);
+  const nextTop = Math.round((Number.isFinite(curTop) ? curTop : 0) + dy);
+  return {
+    position: 'absolute',
+    left: `${nextLeft}px`,
+    top: `${nextTop}px`,
+  };
+}
 
 export function createDrawnNode(tool, rect, isFreeform) {
   const x = Math.round(rect.x);

@@ -118,20 +118,43 @@ export class StudioPreview extends LitElement {
     this._themeOverride = '';
     this._flash = false;
     this._transition = '';
+    this._previousFocus = null;
     this._onKeyDown = e => {
-      if (e.key === 'Escape') this._close();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this._close();
+      }
     };
+  }
+
+  _deepActiveElement() {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el;
   }
 
   connectedCallback() {
     super.connectedCallback();
-    window.addEventListener('keydown', this._onKeyDown);
+    this._previousFocus = this._deepActiveElement();
+    window.addEventListener('keydown', this._onKeyDown, true);
     this._currentFrameId = this.startFrameId || this.doc?.pages?.[0]?.frames?.[0]?.id || '';
   }
 
+  firstUpdated() {
+    this.renderRoot.querySelector('.preview-close-btn')?.focus();
+  }
+
   disconnectedCallback() {
-    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keydown', this._onKeyDown, true);
     clearTimeout(this._flashTimer);
+    const prev = this._previousFocus;
+    this._previousFocus = null;
+    if (prev && prev.isConnected && typeof prev.focus === 'function') {
+      queueMicrotask(() => prev.focus());
+    }
     super.disconnectedCallback();
   }
 
@@ -215,7 +238,7 @@ export class StudioPreview extends LitElement {
             @click=${() => { this._themeOverride = t; }}
           >${t === '' ? 'Auto' : t === 'hc' ? 'HC' : t[0].toUpperCase() + t.slice(1)}</button>
         `)}
-        <button type="button" class="btn" @click=${this._close}>${icon('close', 16)} Close (Esc)</button>
+        <button type="button" class="btn preview-close-btn" @click=${this._close}>${icon('close', 16)} Close (Esc)</button>
       </div>
       <div class="stage" @click=${e => { if (e.target === e.currentTarget) this._flashHotspots(); }}>
         <div

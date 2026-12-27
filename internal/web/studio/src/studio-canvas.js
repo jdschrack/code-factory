@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit';
-import { findFrame, findNode, findNodePath, isFrameFreeform } from './model.js';
+import { findFrame, findNode, findNodePath, getCanvasTool, isFrameFreeform } from './model.js';
 import { MIME_BLOCK, MIME_COMPONENT, MIME_NODE, MIME_PRESET, buildNodeDOM, startInlineEdit } from './artboard-node.js';
 import { icon } from './icons.js';
 
@@ -20,6 +20,10 @@ export class StudioCanvas extends LitElement {
     editingComponent: { type: Object },
     editingBlock: { type: Object },
     componentInstanceCount: { type: Number },
+    statusText: { type: String },
+    statusTitle: { type: String },
+    statusTone: { type: String },
+    canRetrySave: { type: Boolean },
     _arrows: { state: true },
     _hud: { state: true },
     _selBox: { state: true },
@@ -37,16 +41,23 @@ export class StudioCanvas extends LitElement {
       --_rule: var(--rule, #e4e2db);
       --_rule-strong: var(--rule-strong, #cfccc2);
       --_accent: var(--accent, #d9480f);
+      --_accent-soft: var(--accent-soft, #fff1e8);
+      --_accent-text: var(--accent-text, #b83a08);
       --_on-accent: var(--on-accent, #ffffff);
       --_ok: var(--ok, #157347);
       --_ok-tint: var(--ok-tint, #e6f5ec);
       --_info: var(--info, #2255c4);
       --_info-tint: var(--info-tint, #e8effd);
+      --_warn: var(--warn, #9a6000);
+      --_warn-tint: var(--warn-tint, #fcf0d6);
       --_bad: var(--bad, #c92a2a);
       --_bad-tint: var(--bad-tint, #fdeaea);
       --_mono: var(--mono, ui-monospace, "SF Mono", Menlo, monospace);
       --_sans: var(--sans, "Figtree", system-ui, sans-serif);
       --_radius: var(--radius, 8px);
+      --_radius-sm: var(--radius-sm, 6px);
+      --_shadow-xs: var(--shadow-xs, 0 1px 2px rgb(24 24 27 / 0.05));
+      --_shadow-md: var(--shadow-md, 0 6px 18px -4px rgb(24 24 27 / 0.09));
       display: block;
       position: relative;
       height: 100%;
@@ -90,8 +101,9 @@ export class StudioCanvas extends LitElement {
     }
     .artboard-head {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
+      gap: 4px 6px;
       padding: 4px 8px;
       border-radius: var(--_radius);
       background: var(--_bg);
@@ -99,17 +111,26 @@ export class StudioCanvas extends LitElement {
       cursor: move;
       font-size: 0.75rem;
       color: var(--_ink);
+      box-sizing: border-box;
+      max-width: 100%;
     }
     .artboard-wrap[data-selected="true"] .artboard-head {
       border-color: var(--_accent);
     }
     .artboard-title {
       font-weight: 700;
-      flex: 1;
+      flex: 1 1 110px;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+    .artboard-controls {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      margin-left: auto;
     }
     .artboard-dim {
       font-family: var(--_mono);
@@ -357,7 +378,7 @@ export class StudioCanvas extends LitElement {
       align-items: center;
       gap: 4px;
       min-height: 36px;
-      padding: 2px 12px;
+      padding: 2px 10px;
       background: var(--_bg);
       border-top: 1px solid var(--_rule);
       font-size: 0.75rem;
@@ -365,10 +386,25 @@ export class StudioCanvas extends LitElement {
       overflow: hidden;
       white-space: nowrap;
     }
-    .breadcrumbs > span:not(.tip) {
+    .crumb-path {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .crumb-path > span {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      min-width: 0;
+    }
+    .crumb-right {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex: none;
       min-width: 0;
     }
     @media (max-width: 74em) {
@@ -377,11 +413,11 @@ export class StudioCanvas extends LitElement {
     .breadcrumbs button {
       display: inline-flex;
       align-items: center;
-      min-height: 32px;
+      min-height: 30px;
       border: 0;
       background: transparent;
-      padding: 2px 8px;
-      border-radius: var(--_radius);
+      padding: 2px 7px;
+      border-radius: var(--_radius-sm);
       cursor: pointer;
       white-space: nowrap;
       color: var(--_muted);
@@ -389,7 +425,72 @@ export class StudioCanvas extends LitElement {
     }
     .breadcrumbs button:hover { background: var(--_sunken); color: var(--_ink); }
     .breadcrumbs button[aria-current="location"] { font-weight: 700; color: var(--_ink); }
-    .breadcrumbs .tip { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--_mono); font-size: 0.6875rem; white-space: nowrap; }
+    .breadcrumbs .tip {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-family: var(--_mono);
+      font-size: 0.6875rem;
+      white-space: nowrap;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--_mono);
+      font-size: 0.6875rem;
+      font-weight: 600;
+      color: var(--_muted);
+      padding: 3px 9px;
+      border-radius: var(--_radius-sm);
+      background: var(--_sunken);
+      border: 1px solid var(--_rule);
+      white-space: nowrap;
+      flex: none;
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--_muted);
+      flex: none;
+    }
+    .status-pill[data-tone="saved"] .status-dot { background: var(--_ok); }
+    .status-pill[data-tone="saving"] .status-dot { background: var(--_accent); }
+    .status-pill[data-tone="live"] {
+      background: var(--_ok-tint);
+      border-color: color-mix(in oklch, var(--_ok) 35%, transparent);
+      color: var(--_ok);
+    }
+    .status-pill[data-tone="live"] .status-dot { background: var(--_ok); }
+    .status-pill[data-tone="error"] {
+      background: var(--_bad-tint);
+      border-color: color-mix(in oklch, var(--_bad) 40%, transparent);
+      color: var(--_bad);
+    }
+    .status-pill[data-tone="error"] .status-dot { background: var(--_bad); }
+    .status-pill[data-tone="conflict"] {
+      background: var(--_warn-tint);
+      border-color: color-mix(in oklch, var(--_warn) 45%, transparent);
+      color: var(--_warn);
+    }
+    .status-pill[data-tone="conflict"] .status-dot { background: var(--_warn); }
+    .breadcrumbs button.status-retry {
+      min-height: 24px;
+      padding: 1px 8px;
+      margin-left: 2px;
+      border: 1px solid var(--_bad);
+      border-radius: var(--_radius-sm);
+      background: var(--_bg);
+      color: var(--_bad);
+      font-family: var(--_sans);
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+    .breadcrumbs button.status-retry:hover {
+      background: var(--_bad);
+      color: #ffffff;
+    }
 
     /* Context menu */
     .ctx-menu {
@@ -461,12 +562,21 @@ export class StudioCanvas extends LitElement {
       padding: 16px;
       text-align: center;
     }
-    .comp-banner {
+    .canvas-banners {
       position: absolute;
       top: 10px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 26;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      max-width: calc(100% - 20px);
+      pointer-events: none;
+    }
+    .comp-banner {
+      pointer-events: auto;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -478,7 +588,56 @@ export class StudioCanvas extends LitElement {
       color: var(--_ground);
       border: 1px solid var(--_rule-strong);
       font-size: 0.8125rem;
-      max-width: calc(100% - 24px);
+      max-width: 100%;
+    }
+    .tool-banner {
+      pointer-events: auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px 10px;
+      padding: 6px 10px 6px 12px;
+      border-radius: var(--_radius);
+      background: var(--_bg);
+      color: var(--_ink);
+      border: 1px solid color-mix(in oklch, var(--_accent) 45%, var(--_rule-strong));
+      box-shadow: var(--_shadow-md);
+      font-size: 0.8125rem;
+      max-width: 100%;
+    }
+    .tool-banner-lead {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      color: var(--_ink);
+    }
+    .tool-banner-lead svg { color: var(--_accent-text); }
+    .tool-banner-hint { color: var(--_muted); }
+    .tool-banner-done {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 30px;
+      border: 1px solid color-mix(in oklch, var(--_accent) 40%, transparent);
+      background: var(--_accent-soft);
+      color: var(--_accent-text);
+      border-radius: var(--_radius-sm);
+      padding: 3px 10px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tool-banner-done:hover {
+      background: var(--_accent);
+      color: var(--_on-accent);
+      border-color: transparent;
+    }
+    .tool-banner-done kbd {
+      font-family: var(--_mono);
+      font-size: 0.6875rem;
+      opacity: 0.85;
     }
     .comp-banner-title {
       display: inline-flex;
@@ -512,10 +671,11 @@ export class StudioCanvas extends LitElement {
       color: var(--_ink);
     }
     @media (max-width: 63.99em) {
-      .mode-pill, .theme-pills button, .frame-act, .selection-hud button, .breadcrumbs button, .ctx-menu button, .pin, .comp-banner button {
+      .mode-pill, .theme-pills button, .frame-act, .selection-hud button, .breadcrumbs button:not(.status-retry), .ctx-menu button, .pin, .comp-banner button, .tool-banner-done {
         min-height: 44px;
       }
       .frame-act, .selection-hud button, .pin { min-width: 44px; }
+      .breadcrumbs button.status-retry { min-height: 32px; padding: 2px 10px; }
       .breadcrumbs .tip { display: none; }
     }
   `;
@@ -1014,10 +1174,12 @@ export class StudioCanvas extends LitElement {
       lastW = Math.max(200, Math.round(origW + (mv.clientX - startX) / z));
       lastH = Math.max(160, Math.round(origH + (mv.clientY - startY) / z));
       const surface = this.renderRoot.querySelector(`[data-frame-surface="${CSS.escape(frame.id)}"]`);
+      const head = this.renderRoot.querySelector(`[data-frame-wrap="${CSS.escape(frame.id)}"] .artboard-head`);
       if (surface) {
         surface.style.width = `${lastW}px`;
         surface.style.minHeight = `${lastH}px`;
       }
+      if (head) head.style.width = `${lastW}px`;
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
@@ -1030,28 +1192,51 @@ export class StudioCanvas extends LitElement {
     window.addEventListener('pointerup', onUp);
   }
 
+  _renderStatusPill() {
+    if (!this.statusText) return '';
+    return html`
+      <span class="status-pill" data-tone=${this.statusTone || 'saved'} role="status" aria-live="polite" title=${this.statusTitle || this.statusText}>
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>${this.statusText}</span>
+        ${this.canRetrySave ? html`
+          <button type="button" class="status-retry" @click=${() => this._emit('retry-save')}>Retry</button>
+        ` : ''}
+      </span>
+    `;
+  }
+
   _renderBreadcrumbs() {
     if (this.selectedNodeId) {
       const path = findNodePath(this.doc, this.selectedNodeId);
       if (path) {
         return html`
-          <button type="button" @click=${() => this._emit('select-frame', { frameId: path.frame.id })}>${path.frame.name}</button>
-          ${path.trail.map((n, i) => html`
-            <span>›</span>
-            <button
-              type="button"
-              aria-current=${i === path.trail.length - 1 ? 'location' : 'false'}
-              @click=${() => this._emit('select-node', { frameId: path.frame.id, nodeId: n.id })}
-            >${n.name}</button>
-          `)}
-          <span class="tip">Drag corners to resize · R Rect · O Circle · T Text · B Button · F Frame</span>
+          <div class="crumb-path">
+            <button type="button" @click=${() => this._emit('select-frame', { frameId: path.frame.id })}>${path.frame.name}</button>
+            ${path.trail.map((n, i) => html`
+              <span>›</span>
+              <button
+                type="button"
+                aria-current=${i === path.trail.length - 1 ? 'location' : 'false'}
+                @click=${() => this._emit('select-node', { frameId: path.frame.id, nodeId: n.id })}
+              >${n.name}</button>
+            `)}
+          </div>
+          <div class="crumb-right">
+            <span class="tip">Drag corners to resize · Arrows nudge · Ctrl+D duplicate</span>
+            ${this._renderStatusPill()}
+          </div>
         `;
       }
     }
     const fHit = this.selectedFrameId ? findFrame(this.doc, this.selectedFrameId) : null;
     return html`
-      <span>${fHit ? fHit.frame.name : 'Canvas'}</span>
-      <span class="tip">Pick a tool in the top bar (F Frame · R Rect · O Circle · T Text · B Button) to draw</span>
+      <div class="crumb-path">
+        <span>${fHit ? fHit.frame.name : 'Canvas'}</span>
+      </div>
+      <div class="crumb-right">
+        <span class="tip">F Frame · T Text · R Rect · B Button · Ctrl+0 Fit</span>
+        ${this._renderStatusPill()}
+      </div>
     `;
   }
 
@@ -1082,6 +1267,7 @@ export class StudioCanvas extends LitElement {
               >
                 <div
                   class="artboard-head"
+                  style="width:${Math.round(f.width)}px;"
                   @pointerdown=${e => this._startMoveFrame(e, f)}
                   @contextmenu=${e => {
                     if (inWorkbench) return;
@@ -1093,28 +1279,30 @@ export class StudioCanvas extends LitElement {
                 >
                   <span class="artboard-title">${f.name}</span>
                   <span class="artboard-dim">${Math.round(f.width)}×${Math.round(f.height)}</span>
-                  ${!inWorkbench ? html`
-                    <button
-                      type="button"
-                      class="mode-pill"
-                      data-free=${free ? 'true' : 'false'}
-                      title="Toggle between Freeform (X/Y drawing) and Auto-Layout (Flex Stack)"
-                      @click=${e => { e.stopPropagation(); this._emit('toggle-frame-layout', { frameId: f.id, freeform: !free }); }}
-                    >${free ? 'Freeform' : 'Auto-Layout'}</button>
-                  ` : ''}
-                  <div class="theme-pills" role="group" aria-label="Frame theme">
-                    ${['light', 'dark', 'hc'].map(t => html`
+                  <div class="artboard-controls">
+                    ${!inWorkbench ? html`
                       <button
                         type="button"
-                        aria-pressed=${f.theme === t}
-                        @click=${e => { e.stopPropagation(); this._emit('set-frame-theme', { frameId: f.id, theme: t }); }}
-                      >${t === 'hc' ? 'HC' : t[0].toUpperCase() + t.slice(1)}</button>
-                    `)}
+                        class="mode-pill"
+                        data-free=${free ? 'true' : 'false'}
+                        title="Toggle between Freeform (X/Y drawing) and Auto-Layout (Flex Stack)"
+                        @click=${e => { e.stopPropagation(); this._emit('toggle-frame-layout', { frameId: f.id, freeform: !free }); }}
+                      >${free ? 'Freeform' : 'Auto-Layout'}</button>
+                    ` : ''}
+                    <div class="theme-pills" role="group" aria-label="Frame theme">
+                      ${['light', 'dark', 'hc'].map(t => html`
+                        <button
+                          type="button"
+                          aria-pressed=${f.theme === t}
+                          @click=${e => { e.stopPropagation(); this._emit('set-frame-theme', { frameId: f.id, theme: t }); }}
+                        >${t === 'hc' ? 'HC' : t[0].toUpperCase() + t.slice(1)}</button>
+                      `)}
+                    </div>
+                    ${!inWorkbench ? html`
+                      <button type="button" class="frame-act" title="Duplicate frame" aria-label="Duplicate frame ${f.name}" @click=${e => { e.stopPropagation(); this._emit('duplicate-frame', { frameId: f.id }); }}>${icon('duplicate', 15)}</button>
+                      <button type="button" class="frame-act danger" title="Delete frame" aria-label="Delete frame ${f.name}" @click=${e => { e.stopPropagation(); this._emit('delete-frame', { frameId: f.id }); }}>${icon('close', 15)}</button>
+                    ` : ''}
                   </div>
-                  ${!inWorkbench ? html`
-                    <button type="button" class="frame-act" title="Duplicate frame" aria-label="Duplicate frame ${f.name}" @click=${e => { e.stopPropagation(); this._emit('duplicate-frame', { frameId: f.id }); }}>${icon('duplicate', 15)}</button>
-                    <button type="button" class="frame-act danger" title="Delete frame" aria-label="Delete frame ${f.name}" @click=${e => { e.stopPropagation(); this._emit('delete-frame', { frameId: f.id }); }}>${icon('close', 15)}</button>
-                  ` : ''}
                 </div>
                 <div
                   class="artboard-surface"
@@ -1185,20 +1373,38 @@ export class StudioCanvas extends LitElement {
           `)}
         </div>
 
-        ${this.editingComponent ? html`
-          <div class="comp-banner" @pointerdown=${e => e.stopPropagation()}>
-            <span class="comp-banner-title">${icon('component', 16)} Component: <strong>${this.editingComponent.name}</strong> <code>&lt;${this.editingComponent.tag}&gt;</code></span>
-            <button type="button" @click=${() => this._emit('sync-component', { componentId: this.editingComponent.id })}>
-              ${icon('sync', 14)} Sync to ${this.componentInstanceCount || 0} instances
-            </button>
-            <button type="button" @click=${() => this._emit('exit-workbench')}>${icon('back', 14)} Back to Pages</button>
-          </div>
-        ` : this.editingBlock ? html`
-          <div class="comp-banner" @pointerdown=${e => e.stopPropagation()}>
-            <span class="comp-banner-title">${icon('block', 16)} Shared Block: <strong>${this.editingBlock.name}</strong> <code>${this.editingBlock.group}</code></span>
-            <button type="button" @click=${() => this._emit('exit-workbench')}>${icon('back', 14)} Done Editing</button>
-          </div>
-        ` : ''}
+        <div class="canvas-banners">
+          ${this.editingComponent ? html`
+            <div class="comp-banner" @pointerdown=${e => e.stopPropagation()}>
+              <span class="comp-banner-title">${icon('component', 16)} Component: <strong>${this.editingComponent.name}</strong> <code>&lt;${this.editingComponent.tag}&gt;</code></span>
+              <button type="button" @click=${() => this._emit('sync-component', { componentId: this.editingComponent.id })}>
+                ${icon('sync', 14)} Sync to ${this.componentInstanceCount || 0} instances
+              </button>
+              <button type="button" @click=${() => this._emit('exit-workbench')}>${icon('back', 14)} Back to Pages</button>
+            </div>
+          ` : this.editingBlock ? html`
+            <div class="comp-banner" @pointerdown=${e => e.stopPropagation()}>
+              <span class="comp-banner-title">${icon('block', 16)} Shared Block: <strong>${this.editingBlock.name}</strong> <code>${this.editingBlock.group}</code></span>
+              <button type="button" @click=${() => this._emit('exit-workbench')}>${icon('back', 14)} Done Editing</button>
+            </div>
+          ` : ''}
+
+          ${this.activeTool && this.activeTool !== 'select' ? (() => {
+            const toolMeta = getCanvasTool(this.activeTool);
+            return html`
+              <div class="tool-banner" role="status" aria-live="polite" @pointerdown=${e => e.stopPropagation()}>
+                <span class="tool-banner-lead">
+                  ${icon(toolMeta.iconName, 15)}
+                  <strong>${toolMeta.label} tool</strong>
+                  <span class="tool-banner-hint">— ${toolMeta.actionHint} · Esc for Select</span>
+                </span>
+                <button type="button" class="tool-banner-done" @click=${() => this._emit('set-tool', { tool: 'select' })}>
+                  Done <kbd>(Esc)</kbd>
+                </button>
+              </div>
+            `;
+          })() : ''}
+        </div>
 
         ${this._selBox && this.activeTool === 'select' ? html`
           <div

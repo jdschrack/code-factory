@@ -215,20 +215,22 @@
           <span id="cfg-status" class="tag" role="status">Loading…</span>
         </div>
         <div class="head-actions">
-          <button id="cfg-rescan" type="button" class="btn btn--quiet btn--sm">Rescan binaries</button>
           <button id="cfg-discard" type="button" class="btn btn--quiet btn--sm" disabled>Discard</button>
-          <button id="cfg-save" type="button" class="btn btn--sm" disabled>Save &amp; apply</button>
+          <button id="cfg-save" type="button" class="btn btn--sm" disabled>Save &amp; apply <kbd id="cfg-save-kbd" class="cfg-save-kbd" aria-hidden="true"></kbd></button>
         </div>
       </div>
       <div class="screen-bar screen-bar--tabs">
         <div id="cfg-tabs" class="seg" role="tablist" aria-label="Configuration sections">
-          <button id="cfg-tab-agents" type="button" role="tab" aria-selected="true">Agents &amp; Instructions</button>
-          <button id="cfg-tab-clis" type="button" role="tab" aria-selected="false" tabindex="-1">CLIs &amp; Binaries</button>
-          <button id="cfg-tab-shared" type="button" role="tab" aria-selected="false" tabindex="-1">Shared Rules</button>
-          <button id="cfg-tab-project" type="button" role="tab" aria-selected="false" tabindex="-1">Project &amp; Repos</button>
+          <button id="cfg-tab-agents" type="button" role="tab" aria-selected="true" aria-controls="cfg-body">Agents &amp; Instructions</button>
+          <button id="cfg-tab-clis" type="button" role="tab" aria-selected="false" aria-controls="cfg-body" tabindex="-1">CLIs &amp; Binaries</button>
+          <button id="cfg-tab-shared" type="button" role="tab" aria-selected="false" aria-controls="cfg-body" tabindex="-1">Shared Rules</button>
+          <button id="cfg-tab-project" type="button" role="tab" aria-selected="false" aria-controls="cfg-body" tabindex="-1">Project &amp; Repos</button>
         </div>
       </div>
-      <div id="cfg-body" class="cfg-body"></div>
+      <div id="cfg-alert" class="cfg-alert-slot" hidden></div>
+      <div id="cfg-body" class="cfg-body" role="tabpanel" aria-labelledby="cfg-tab-agents"></div>
+      <div id="cfg-undo" class="cfg-undo-slot" role="status" aria-live="polite" hidden></div>
+      <div id="cfg-savebar" class="cfg-savebar" role="region" aria-label="Unsaved configuration changes" hidden></div>
     </section>
 
     <section id="tab-terminal" class="terminal-screen" aria-labelledby="tabbtn-terminal" hidden>

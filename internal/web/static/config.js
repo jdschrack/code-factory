@@ -173,7 +173,7 @@
       const st = cliBinaryStatus(a.cli, a.binary);
       if (st.found === false) issues++;
     }
-    host.setCount('config', C.dirty ? '•' : (issues > 0 ? issues : ''));
+    host.setCount('config', C.dirty ? 'unsaved' : (issues > 0 ? issues : ''));
   }
 
   function updateHeader() {
@@ -1293,9 +1293,14 @@
     });
     $('cfg-rescan')?.addEventListener('click', rescanBinaries);
     $('cfg-discard')?.addEventListener('click', () => {
-      C.dirty = false;
-      load(true);
-      host.toast('Discarded unsaved changes.');
+      host.formDialog('Discard unsaved changes?', 'Discard', async () => {
+        C.dirty = false;
+        await load(true);
+        host.toast('Discarded unsaved changes.');
+      }, host.h('p', null, 'Config goes back to what is saved in factory.json.'));
+    });
+    window.addEventListener('beforeunload', e => {
+      if (C.dirty) e.preventDefault();
     });
     $('cfg-save')?.addEventListener('click', save);
 

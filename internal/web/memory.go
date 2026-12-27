@@ -188,6 +188,21 @@ func (s *Server) handleMemoryLifecycle(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleMemoryPurge(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := s.st.PurgeMemory(r.PathValue("id"), agents.Sponsor, in.Reason); err != nil {
+		s.memoryErr(w, err)
+		return
+	}
+	s.mgr.Notify(agents.Event{Kind: agents.EventMemoryChanged})
+	writeJSON(w, http.StatusOK, map[string]any{"purged": r.PathValue("id")})
+}
+
 func (s *Server) handleMemorySupersede(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title      string `json:"title"`

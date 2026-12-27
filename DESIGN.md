@@ -71,11 +71,11 @@ desktop                                   phone
                                           +----------------------+
 ```
 
-- **Chat:** channel list, feed with numbered station marks, composer with mention chips.
-- **Board:** ruled columns in backlog order; drag a card to change its status.
+- **Chat:** channel list, feed with numbered station marks and hand-off tags, live cards for working agents, composer with mention chips and a wake preview, and a story rail (issue, changes, relay) on wide screens.
+- **Board:** ruled columns in backlog order with search, priority, bug and epic filters; the done column collapses; drag a card to change its status.
 - **Agents:** one tab per agent: usage bars, state, live log.
 - **Runs:** totals in the header (including uncached tokens) over a sticky-header table with injected memory links. Headings sort; the row under them filters.
-- **Changes:** file tree beside a side-by-side diff.
+- **Changes:** workspace, repository and text filters over a file tree, beside a split or unified diff with viewed marks.
 - **Memory:** searchable table of canonical event-derived memories with scope/kind filters, clickable provenance links back to chat, and reinforce/supersede/quarantine controls.
 - **Design:** built-in Lit Design Studio canvas (`design/studio/*.design.json`) with freeform and auto-layout artboards, reusable Lit components and shared blocks, prototype preview, Lit/HTML/CSS export, accessibility/token audit, collaborative canvas pins, and live MCP sync (`factory design-mcp`).
 - **Config:** visual configuration editor for agents, per-agent role instructions (`agents/<id>.md`), shared team rules (`AGENTS.md`), auto-detected and custom coding-agent CLI binaries, repositories, board columns, and live reload without restarting.

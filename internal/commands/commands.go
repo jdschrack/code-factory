@@ -199,7 +199,7 @@ func Execute(st *store.Store, mgr *agents.Manager, ch store.Channel, raw string)
 			return fail(err.Error())
 		}
 		return Result{
-			Message:        fmt.Sprintf("Closed #%s (history kept; /new %s reopens it)", ch.Name, ch.Name),
+			Message:        fmt.Sprintf("Archived #%s (history kept; /new %s reopens it)", ch.Name, ch.Name),
 			ReloadChannels: true, ReloadMessages: true,
 		}
 

@@ -488,6 +488,8 @@ non-zero if any gate fails.
 | `factory read [--channel general] [--limit 50 \| --id <n>]` | Print a channel's messages. |
 | `factory channels` | List channels. |
 | `factory design-mcp` | Run the stdio JSON-RPC MCP server for the built-in Lit Design Studio. |
+| `factory memory-mcp [--db <path>]` | Run the stdio JSON-RPC MCP server for canonical memory. |
+| `factory memory purge <MEM-ID>` | Permanently delete a memory and redact its events. Sponsor only. |
 | `factory help` | Show usage. |
 
 ## 14. Environment variables

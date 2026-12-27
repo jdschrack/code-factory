@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -232,5 +233,32 @@ func TestWorkStateBriefSelectionAndCrossChannelDeltas(t *testing.T) {
 	n2, err := st2.ImportMemories(bytes.NewReader(buf.Bytes()), "Sam")
 	if err != nil || n2 != 0 {
 		t.Fatalf("idempotent import 2 expected 0, got %d err=%v", n2, err)
+	}
+}
+
+func TestPurgeMemoryIsPermanent(t *testing.T) {
+	st := openTestStore(t)
+	in := MemoryInput{Kind: "pitfall", Scope: "project", Title: "Gone", Body: "remove-me", Actor: "SYSTEM"}
+	first, err := st.RecordMemory(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PurgeMemory(first.ID, "SYSTEM", "cleanup"); err != nil {
+		t.Fatal(err)
+	}
+	in.Title, in.Body = "Kept", "keep-me"
+	second, err := st.RecordMemory(in)
+	if err != nil || second.ID == first.ID {
+		t.Fatalf("purged ID reused: %s err=%v", second.ID, err)
+	}
+	if _, _, err := st.RebuildCanonicalFromEvents(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetMemory(first.ID, true); !errors.Is(err, ErrNoMemory) {
+		t.Fatalf("purged memory came back on replay: %v", err)
+	}
+	in.Body = "Patient SSN 123-45-6789"
+	if _, err := st.RecordMemory(in); !errors.Is(err, ErrSensitiveData) {
+		t.Fatalf("expected ErrSensitiveData, got %v", err)
 	}
 }

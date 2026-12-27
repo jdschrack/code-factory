@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -15,6 +16,7 @@ import (
 )
 
 var (
+	ErrSensitiveData   = errors.New("memory rejected: contains sensitive credential or personal identifier pattern")
 	ErrNoMemory        = errors.New("no memory with that ID")
 	ErrAccessDenied    = errors.New("access denied by memory policy")
 	MemoryObjectTypes  = []string{"memory", "artifact"}
@@ -100,6 +102,32 @@ type MemoryRelation struct {
 }
 
 // MemoryProvenance identifies where a memory originated.
+type sensitiveRule struct {
+	label string
+	re    *regexp.Regexp
+}
+
+// sensitivePatterns catches credentials, tokens, private keys, and SSN-like PII before writing into chat.db.
+var sensitivePatterns = []sensitiveRule{
+	{"PEM private key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
+	{"Bearer/DPoP token", regexp.MustCompile(`(?i)\b(?:bearer|dpop)\s+[A-Za-z0-9._-]{24,}`)},
+	{"JWT", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)},
+	{"API secret key", regexp.MustCompile(`\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)},
+	{"SSN pattern", regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)},
+}
+
+// CheckSensitiveContent blocks obvious secrets and personal identifiers before they reach the database.
+func CheckSensitiveContent(fields ...string) error {
+	for _, f := range fields {
+		for _, rule := range sensitivePatterns {
+			if rule.re.MatchString(f) {
+				return fmt.Errorf("%w (%s); keep secrets and personal data out of factory memory", ErrSensitiveData, rule.label)
+			}
+		}
+	}
+	return nil
+}
+
 type MemoryProvenance struct {
 	EventID     int64  `json:"event_id"`
 	ChannelID   int64  `json:"channel_id,omitempty"`
@@ -311,6 +339,9 @@ func normalizeMemoryInput(in *MemoryInput) error {
 		in.Body = in.Title
 	}
 	in.Summary = normalizeSummary(in.Summary, in.Title, in.Body)
+	if err := CheckSensitiveContent(in.Title, in.Summary, in.Body); err != nil {
+		return err
+	}
 	in.Actor = strings.TrimSpace(in.Actor)
 	if in.Actor == "" {
 		in.Actor = "SYSTEM"
@@ -401,10 +432,17 @@ func (s *Store) RecordMemory(in MemoryInput) (MemoryEvidence, error) {
 }
 
 func recordMemoryTx(tx *sql.Tx, in MemoryInput, causedBy int64, eventType, reason string) (MemoryObject, error) {
-	var seq int64
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) + 1 FROM memory_objects`).Scan(&seq); err != nil {
+	var seq, evSeq int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM memory_objects`).Scan(&seq); err != nil {
 		return MemoryObject{}, err
 	}
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(CAST(SUBSTR(object_id, 5) AS INTEGER)), 0) FROM memory_events WHERE object_id LIKE 'MEM-%'`).Scan(&evSeq); err != nil {
+		return MemoryObject{}, err
+	}
+	if evSeq > seq {
+		seq = evSeq
+	}
+	seq++
 	id := fmt.Sprintf("MEM-%d", seq)
 	now, unix := Now(), time.Now().Unix()
 
@@ -628,6 +666,56 @@ func (s *Store) SetMemoryLifecycle(id, action, actor, reason string) (MemoryObje
 		return MemoryObject{}, err
 	}
 	return obj, nil
+}
+
+// PurgeMemory hard-deletes a memory object, removes it from FTS5, and redacts its event log payloads
+// (used by the sponsor for incident cleanup if sensitive data ever entered memory).
+func (s *Store) PurgeMemory(id, actor, reason string) error {
+	if strings.TrimSpace(actor) == "" {
+		actor = "SYSTEM"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	obj, err := getMemoryObject(tx, id)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM memory_fts WHERE object_id = ?`, obj.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM memory_vectors WHERE object_id = ?`, obj.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM memory_objects WHERE id = ?`, obj.ID); err != nil {
+		return err
+	}
+	redacted, _ := json.Marshal(map[string]string{"purged_by": actor, "reason": strings.TrimSpace(reason)})
+	if _, err := tx.Exec(`UPDATE memory_events SET payload_json = ? WHERE object_id = ?`, string(redacted), obj.ID); err != nil {
+		return err
+	}
+	evID, err := insertEventTx(tx, MemoryEvent{
+		EventType:   "purge",
+		Actor:       actor,
+		ObjectID:    obj.ID,
+		PayloadJSON: string(redacted),
+	})
+	if err != nil {
+		return err
+	}
+	if err := refitVectorsTx(tx, evID); err != nil {
+		return err
+	}
+	if err := updateWatermarkTx(tx, "fts", evID); err != nil {
+		return err
+	}
+	if err := updateWatermarkTx(tx, "vector", evID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // LinkMemories records a typed relation between two existing memory objects.
@@ -859,6 +947,9 @@ func (s *Store) ListMemoryDeltasSince(afterEventID int64, scopes []string, exclu
 func (s *Store) UpsertWorkState(patch WorkState, actor, eventType string, msgID, runID int64) (WorkState, error) {
 	if patch.ChannelID <= 0 {
 		return WorkState{}, errors.New("channel_id is required for work state")
+	}
+	if err := CheckSensitiveContent(patch.Goal, patch.LastGateSummary, strings.Join(patch.OpenFindings, " "), strings.Join(patch.DecisionsMade, " ")); err != nil {
+		return WorkState{}, err
 	}
 	if strings.TrimSpace(actor) == "" {
 		actor = "SYSTEM"

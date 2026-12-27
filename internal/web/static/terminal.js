@@ -1034,7 +1034,7 @@
     if (sess.exited) {
       frag.append(
         h('div', { class: 'term-exit-banner', role: 'status' },
-          `Process exited (${sess.exitCode}). Press Enter to start a new shell or Close to dismiss.`));
+          `Process exited (${sess.exitCode}). Press Enter to start a new shell, or Close shell to dismiss.`));
     }
 
     container.replaceChildren(frag);
@@ -1283,10 +1283,7 @@
     try {
       await host.api('DELETE', `/api/terminal/${encodeURIComponent(id)}`);
     } catch (err) {
-      if (!/not found/i.test(err.message)) {
-        host.fail(err);
-        return;
-      }
+      if (!/not found/i.test(err.message)) throw err;
     }
     removeLocalSession(id);
     if (T.visible && T.activeId) focusInput();
@@ -1419,7 +1416,7 @@
           e.preventDefault();
           const cwd = sess.cwd;
           const oldId = sess.id;
-          closeSession(oldId).then(() => createSession(cwd));
+          closeSession(oldId).then(() => createSession(cwd)).catch(host.fail);
         }
         return;
       }
@@ -1476,7 +1473,13 @@
     });
 
     $('term-new')?.addEventListener('click', () => createSession());
-    $('term-close')?.addEventListener('click', () => closeSession());
+    $('term-close')?.addEventListener('click', () => {
+      const sess = activeSession();
+      if (!sess) return;
+      if (sess.exited) return void closeSession(sess.id).catch(host.fail);
+      host.formDialog(`Close ${sess.label}?`, 'Close shell', () => closeSession(sess.id),
+        host.h('p', null, 'The shell and anything running in it will be killed.'));
+    });
     $('term-ctrlc')?.addEventListener('click', () => {
       const sess = activeSession();
       if (sess && !sess.exited) {

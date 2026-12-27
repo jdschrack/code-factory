@@ -291,6 +291,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/memory/{id}", s.handleGetMemory)
 	mux.HandleFunc("POST /api/memory/{id}/update", s.handleUpdateMemory)
 	mux.HandleFunc("POST /api/memory/{id}/lifecycle", s.handleMemoryLifecycle)
+	mux.HandleFunc("POST /api/memory/{id}/purge", s.handleMemoryPurge)
 	mux.HandleFunc("POST /api/memory/{id}/supersede", s.handleMemorySupersede)
 	mux.HandleFunc("GET /api/memory/{id}/grants", s.handleMemoryGrants)
 	mux.HandleFunc("POST /api/memory/{id}/grants", s.handleCreateMemoryGrant)

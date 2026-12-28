@@ -2,20 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CANVAS_TOOLS,
+  INSERT_TOOLS,
   PALETTE_GROUPS,
+  PRIMARY_TOOLS,
   buildComponentWorkbenchDoc,
   cloneNodeWithFreshIds,
+  computeSmartPinCoords,
   countComponentInstances,
   createDrawnNode,
   findFrame,
   findNode,
   findNodePath,
+  formatAuditRule,
+  getCanvasTool,
   insertNodeRelative,
   instantiateComponent,
   isFrameFreeform,
   makeComponentFromNode,
   moveNodeRelative,
   nextFramePosition,
+  nudgeNodeStyle,
   syncComponentInstances,
   wrapNodeInContainer,
 } from '../src/model.js';
@@ -147,4 +153,54 @@ test('freeform drawing tools create positioned nodes cleanly', () => {
 
   const btn = createDrawnNode('button', { x: 12, y: 12, width: 100, height: 30 }, true);
   assert.equal(btn.style['min-height'], '44px');
+});
+
+test('canvas tool grouping, audit rule labels, smart pin coordinates, and freeform nudging', () => {
+  assert.deepEqual(PRIMARY_TOOLS.map(t => t.id), ['select', 'hand', 'frame', 'text', 'pin']);
+  assert.deepEqual(INSERT_TOOLS.map(t => t.id), ['rect', 'ellipse', 'line', 'button', 'input']);
+  assert.equal(getCanvasTool('button').label, 'Button');
+  assert.ok(getCanvasTool('button').actionHint.length > 0);
+  assert.equal(getCanvasTool('unknown').id, 'select');
+
+  assert.equal(formatAuditRule('touch-target'), 'Touch target too small');
+  assert.equal(formatAuditRule('a11y-label'), 'Missing accessible label');
+  assert.equal(formatAuditRule('design-tokens'), 'Hardcoded color');
+  assert.equal(formatAuditRule('prototype-link'), 'Broken prototype link');
+  assert.equal(formatAuditRule('open-comment'), 'Open comment pin');
+  assert.equal(formatAuditRule('custom-contrast-check'), 'Custom contrast check');
+
+  const doc = {
+    pages: [{
+      id: 'pg_1',
+      name: 'Main',
+      frames: [
+        { id: 'fr_1', x: 100, y: 80, width: 390, height: 844, children: [] },
+        {
+          id: 'fr_2',
+          x: 600,
+          y: 120,
+          width: 400,
+          height: 800,
+          children: [{ id: 'nd_free', style: { position: 'absolute', left: '50px', top: '90px' } }],
+        },
+      ],
+    }],
+    comments: [{ id: 'c1', frame_id: 'fr_1', x: 148, y: 128 }],
+  };
+
+  // Frame with 1 existing pin staggers by 28px so new pins do not overlap.
+  assert.deepEqual(computeSmartPinCoords(doc, 'pg_1', 'fr_1', ''), { x: 176, y: 156 });
+  // Freeform node selected uses node coordinates relative to its frame.
+  assert.deepEqual(computeSmartPinCoords(doc, 'pg_1', 'fr_2', 'nd_free'), { x: 674, y: 234 });
+  // Empty doc falls back safely.
+  assert.deepEqual(computeSmartPinCoords({ pages: [] }, '', '', ''), { x: 60, y: 60 });
+
+  assert.deepEqual(
+    nudgeNodeStyle({ style: { position: 'absolute', left: '20px', top: '40px' } }, 16, -4),
+    { position: 'absolute', left: '36px', top: '36px' },
+  );
+  assert.deepEqual(
+    nudgeNodeStyle({ style: {} }, -4, 4),
+    { position: 'absolute', left: '-4px', top: '4px' },
+  );
 });

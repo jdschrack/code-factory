@@ -288,6 +288,7 @@ export function nextFramePosition(page) {
 
 export const CANVAS_TOOLS = [
   { id: 'select', label: 'Select', key: 'V', iconName: 'select', group: 'primary', hint: 'Select, move & resize (V)', actionHint: 'Click to select, drag to move' },
+  { id: 'hand', label: 'Pan', key: 'H', iconName: 'hand', group: 'primary', hint: 'Pan / drag canvas (H)', actionHint: 'drag anywhere to move the canvas' },
   { id: 'frame', label: 'Frame', key: 'F', iconName: 'frame', group: 'primary', hint: 'Drag to draw a new blank frame (F)', actionHint: 'drag on canvas to draw a new frame' },
   { id: 'text', label: 'Text', key: 'T', iconName: 'text', group: 'primary', hint: 'Click anywhere to type text (T)', actionHint: 'click on a frame to place text' },
   { id: 'pin', label: 'Pin', key: 'P', iconName: 'pin', group: 'primary', hint: 'Drop a comment pin for agents (P)', actionHint: 'click anywhere to drop a comment pin' },
@@ -296,7 +297,6 @@ export const CANVAS_TOOLS = [
   { id: 'line', label: 'Line', key: 'L', iconName: 'line', group: 'insert', hint: 'Drag to draw a divider/line (L)', actionHint: 'drag on a frame to draw a line' },
   { id: 'button', label: 'Button', key: 'B', iconName: 'button', group: 'insert', hint: 'Click or drag to draw a button (B)', actionHint: 'drag on a frame to place a button' },
   { id: 'input', label: 'Input', key: 'I', iconName: 'input', group: 'insert', hint: 'Click or drag to draw an input (I)', actionHint: 'drag on a frame to place an input' },
-  { id: 'hand', label: 'Pan', key: 'H', iconName: 'hand', group: 'insert', hint: 'Pan canvas (H)', actionHint: 'drag anywhere to move the canvas' },
 ];
 
 export const PRIMARY_TOOLS = CANVAS_TOOLS.filter(t => t.group === 'primary');

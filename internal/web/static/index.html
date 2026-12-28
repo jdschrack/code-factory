@@ -7,6 +7,7 @@
 <meta name="factory-token" content="{{TOKEN}}">
 <meta name="description" content="Operator console for a multi-agent software factory: chat, issue board, agents, runs and changes.">
 <title>Beltwright</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="preload" href="/static/fonts/figtree-300_900-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/chroma.css">
 <link rel="stylesheet" href="/static/styles.css">
@@ -19,7 +20,7 @@
 <a class="skip" href="#main">Skip to content</a>
 
 <aside class="rail" aria-label="Beltwright">
-  <h1 class="wordmark"><span id="wordmark"></span><small>factory</small></h1>
+  <h1 class="wordmark"><span id="wordmark"></span> <small>factory</small></h1>
   <nav class="rail-nav" aria-label="Screens">
     <a id="tabbtn-chat" href="#chat" aria-current="page"><kbd>1</kbd><span>Chat</span><b id="count-chat" class="count"></b></a>
     <a id="tabbtn-board" href="#board"><kbd>2</kbd><span>Board</span><b id="count-board" class="count"></b></a>
@@ -61,6 +62,7 @@
           <h2 id="feed-title" class="title">#general</h2>
           <span id="feed-branch" class="tag"></span>
           <span class="spacer"></span>
+          <button id="story-toggle" type="button" class="btn btn--quiet btn--sm story-toggle" aria-expanded="false">Info</button>
           <button id="edit-branch" type="button" class="btn btn--quiet btn--sm">Branch</button>
           <button id="archive" type="button" class="btn btn--quiet btn--sm">Archive</button>
         </div>
@@ -97,11 +99,12 @@
           <p id="board-note" class="caption" role="status"><span class="loading">Loading…</span></p>
         </div>
         <div class="head-actions">
+          <button id="board-filter-toggle" type="button" class="btn btn--quiet btn--sm mobile-filter-btn" aria-expanded="false">Filters</button>
           <button id="reload-board" type="button" class="btn btn--quiet btn--sm">Refresh</button>
           <button id="new-issue" type="button" class="btn btn--sm">New issue</button>
         </div>
       </div>
-      <div class="screen-bar">
+      <div class="screen-bar board-filters">
         <input id="board-search" type="search" class="input mem-search" placeholder="Filter issues…" aria-label="Filter issues">
         <button id="board-high" type="button" class="btn btn--quiet btn--sm" aria-pressed="false">High and urgent</button>
         <button id="board-bugs" type="button" class="btn btn--quiet btn--sm" aria-pressed="false">Bugs</button>
@@ -125,12 +128,15 @@
 
     <section id="tab-runs" aria-labelledby="tabbtn-runs" hidden>
       <div class="screen-head">
-        <h2 class="title">Runs</h2>
-        <button id="clear-run-filters" type="button" class="btn btn--quiet btn--sm" hidden>Clear filters</button>
+        <div class="head-lead">
+          <h2 class="title">Runs</h2>
+          <button id="runs-filter-toggle" type="button" class="btn btn--quiet btn--sm mobile-filter-btn" aria-expanded="false">Filters</button>
+          <button id="clear-run-filters" type="button" class="btn btn--quiet btn--sm" hidden>Clear filters</button>
+        </div>
         <dl id="run-totals" class="totals"></dl>
       </div>
-      <div class="table-scroll" role="region" tabindex="0" aria-label="Recent runs">
-        <table class="table">
+      <div class="table-scroll table-scroll--fit" role="region" tabindex="0" aria-label="Recent runs">
+        <table class="table runs-table">
           <thead id="runs-head"></thead>
           <tbody id="run-rows"></tbody>
         </table>
@@ -150,17 +156,18 @@
         <nav id="change-files" aria-label="Changed file list"></nav>
       </aside>
       <div class="diff-pane">
-        <div class="screen-head">
+        <div class="screen-head diff-head">
           <h2 id="diff-title" class="title title--path"><span class="loading">Loading…</span></h2>
-          <span class="spacer"></span>
-          <button id="diff-prev" type="button" class="btn btn--quiet btn--sm" aria-keyshortcuts="K">Previous (K)</button>
-          <button id="diff-next" type="button" class="btn btn--quiet btn--sm" aria-keyshortcuts="J">Next (J)</button>
-          <div id="diff-mode" class="seg" role="group" aria-label="Diff layout">
-            <button type="button" data-mode="split">Split</button>
-            <button type="button" data-mode="unified">Unified</button>
+          <div class="head-actions diff-actions">
+            <button id="diff-prev" type="button" class="btn btn--quiet btn--sm" aria-keyshortcuts="K">Prev (K)</button>
+            <button id="diff-next" type="button" class="btn btn--quiet btn--sm" aria-keyshortcuts="J">Next (J)</button>
+            <div id="diff-mode" class="seg" role="group" aria-label="Diff layout">
+              <button type="button" data-mode="split">Split</button>
+              <button type="button" data-mode="unified">Unified</button>
+            </div>
+            <button id="diff-copy" type="button" class="btn btn--quiet btn--sm">Copy path</button>
+            <button id="diff-viewed" type="button" class="btn btn--quiet btn--sm" aria-pressed="false">Mark viewed</button>
           </div>
-          <button id="diff-copy" type="button" class="btn btn--quiet btn--sm">Copy path</button>
-          <button id="diff-viewed" type="button" class="btn btn--quiet btn--sm" aria-pressed="false">Mark viewed</button>
         </div>
         <div id="diff" class="diff" tabindex="0" aria-label="Diff against main"></div>
       </div>
@@ -186,7 +193,7 @@
         </select>
         <label class="row mem-check"><input id="mem-history" type="checkbox"><span class="caption">History</span></label>
       </div>
-      <div class="table-scroll" role="region" tabindex="0" aria-label="Canonical memories">
+      <div class="table-scroll table-scroll--fit" role="region" tabindex="0" aria-label="Canonical memories">
         <table class="table">
           <thead>
             <tr>
@@ -205,6 +212,7 @@
     </section>
 
     <section id="tab-design" class="design-screen" aria-labelledby="tabbtn-design" hidden>
+      <h2 class="vh">Design Studio</h2>
       <factory-design-studio id="design-studio"></factory-design-studio>
     </section>
 

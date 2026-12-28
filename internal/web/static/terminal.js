@@ -1075,10 +1075,14 @@
       if (!sess) {
         metaEl.textContent = T.defaultCwd || '';
       } else {
-        const parts = [sess.vt.title || sess.cwd, `${sess.vt.cols}×${sess.vt.rows}`];
-        if (sess.pid) parts.push(`pid ${sess.pid}`);
-        if (sess.vt.viewOffset > 0) parts.push(`-${sess.vt.viewOffset} lines`);
-        metaEl.textContent = parts.filter(Boolean).join(' · ');
+        const lead = sess.vt.title || sess.cwd || '';
+        const stats = [`${sess.vt.cols}×${sess.vt.rows}`];
+        if (sess.pid) stats.push(`pid ${sess.pid}`);
+        if (sess.vt.viewOffset > 0) stats.push(`-${sess.vt.viewOffset} lines`);
+        metaEl.replaceChildren(
+          h('span', { class: 'term-path', title: lead }, lead),
+          h('span', { class: 'term-stats' }, ' · ' + stats.join(' · ')),
+        );
       }
     }
 

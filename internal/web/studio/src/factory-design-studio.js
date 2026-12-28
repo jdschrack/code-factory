@@ -301,13 +301,17 @@ export class FactoryDesignStudio extends LitElement {
       white-space: nowrap;
       flex: none;
       box-shadow: var(--_shadow-xs);
-      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
     .toolbar button.icon-btn {
       min-width: 32px;
       padding: 0;
     }
-    .toolbar button:hover:not(:disabled) { background: var(--_hover); }
+    .toolbar button:hover:not(:disabled) {
+      background: var(--_hover);
+      border-color: var(--_muted);
+      box-shadow: 0 2px 6px rgb(24 24 27 / 0.1);
+    }
     .toolbar button[aria-pressed="true"] {
       background: var(--_accent-soft);
       color: var(--_accent-text);
@@ -1968,7 +1972,7 @@ export class FactoryDesignStudio extends LitElement {
                 <button
                   type="button"
                   aria-pressed=${this._activeTool === t.id}
-                  aria-label=${t.hint}
+                  aria-label=${`${t.label} (${t.key})`}
                   title=${t.hint}
                   @click=${() => { this._activeTool = t.id; this._insertMenuOpen = false; }}
                 >${icon(t.iconName, 16)}</button>
@@ -1980,8 +1984,8 @@ export class FactoryDesignStudio extends LitElement {
                   aria-haspopup="menu"
                   aria-expanded=${this._insertMenuOpen}
                   aria-pressed=${!!activeInsertTool}
-                  aria-label=${activeInsertTool ? `${activeInsertTool.hint} — Insert shapes or controls` : 'Insert shapes or controls'}
-                  title=${activeInsertTool ? `${activeInsertTool.hint} — Shapes & controls (R, O, L, B, I)` : 'Insert shapes & controls (R, O, L, B, I)'}
+                  aria-label=${activeInsertTool ? `Insert: ${activeInsertTool.label} (${activeInsertTool.key})` : 'Insert shapes or controls'}
+                  title=${activeInsertTool ? `${activeInsertTool.hint} · Shapes & controls (R, O, L, B, I)` : 'Insert shapes & controls (R, O, L, B, I)'}
                   @click=${() => {
                     this._insertMenuOpen = !this._insertMenuOpen;
                     this._fileMenuOpen = false;
@@ -2011,7 +2015,7 @@ export class FactoryDesignStudio extends LitElement {
                   <button
                     type="button"
                     aria-pressed=${this._activeTool === 'pin'}
-                    aria-label=${pinTool.hint}
+                    aria-label=${`${pinTool.label} (${pinTool.key})`}
                     title=${pinTool.hint}
                     @click=${() => { this._activeTool = 'pin'; this._insertMenuOpen = false; }}
                   >${icon(pinTool.iconName, 16)}</button>

@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -49,6 +50,7 @@ const (
 )
 
 var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM), goldmark.WithRendererOptions(gmhtml.WithHardWraps()))
+var codeFenceRE = regexp.MustCompile(`(?s)<pre><code class="language-([a-zA-Z0-9_+-]+)">(.*?)</code></pre>`)
 
 // renderMarkdown returns HTML that is safe to insert into the page: goldmark omits raw HTML and unsafe link schemes by default.
 func renderMarkdown(src string) string {
@@ -56,7 +58,17 @@ func renderMarkdown(src string) string {
 	if err := markdown.Convert([]byte(src), &b); err != nil {
 		return "<p>" + html.EscapeString(src) + "</p>"
 	}
-	return b.String()
+	return codeFenceRE.ReplaceAllStringFunc(b.String(), func(match string) string {
+		parts := codeFenceRE.FindStringSubmatch(match)
+		if len(parts) != 3 {
+			return match
+		}
+		highlighted, ok := highlightCodeBlock(parts[1], html.UnescapeString(parts[2]))
+		if !ok {
+			return match
+		}
+		return `<pre class="chroma"><code class="language-` + html.EscapeString(parts[1]) + `">` + highlighted + `</code></pre>`
+	})
 }
 
 // Options configures the web server.

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Beltwright factory operator console">
+  <rect width="1200" height="630" fill="#f5f4f0"/>
+  <rect x="44" y="44" width="1112" height="542" rx="24" fill="#ffffff" stroke="#e4e2db" stroke-width="2"/>
+  <rect x="88" y="92" width="12" height="56" rx="6" fill="#d9480f"/>
+  <text x="120" y="138" font-family="Figtree, system-ui, -apple-system, sans-serif" font-size="56" font-weight="800" fill="#18181b" letter-spacing="-1.5">Beltwright <tspan fill="#d9480f" font-weight="600">factory</tspan></text>
+  <text x="88" y="216" font-family="Figtree, system-ui, -apple-system, sans-serif" font-size="30" font-weight="500" fill="#5c5c66">Local multi-agent software engineering workbench</text>
+  <g transform="translate(88, 286)">
+    <rect width="236" height="104" rx="14" fill="#f5f4f0" stroke="#e4e2db" stroke-width="2"/>
+    <rect x="18" y="22" width="44" height="44" rx="10" fill="#eeede7"/>
+    <text x="40" y="50" text-anchor="middle" font-family="ui-monospace, monospace" font-size="18" font-weight="700" fill="#18181b">00</text>
+    <text x="78" y="44" font-family="Figtree, system-ui, sans-serif" font-size="22" font-weight="700" fill="#18181b">You</text>
+    <text x="78" y="70" font-family="Figtree, system-ui, sans-serif" font-size="17" fill="#5c5c66">Intake</text>
+  </g>
+  <g transform="translate(348, 286)">
+    <rect width="236" height="104" rx="14" fill="#f5f4f0" stroke="#e4e2db" stroke-width="2"/>
+    <rect x="18" y="22" width="44" height="44" rx="10" fill="#e8effd"/>
+    <text x="40" y="50" text-anchor="middle" font-family="ui-monospace, monospace" font-size="18" font-weight="700" fill="#2255c4">01</text>
+    <text x="78" y="44" font-family="Figtree, system-ui, sans-serif" font-size="22" font-weight="700" fill="#18181b">Planner</text>
+    <text x="78" y="70" font-family="Figtree, system-ui, sans-serif" font-size="17" fill="#5c5c66">Specs &amp; handoff</text>
+  </g>
+  <g transform="translate(608, 286)">
+    <rect width="236" height="104" rx="14" fill="#f5f4f0" stroke="#e4e2db" stroke-width="2"/>
+    <rect x="18" y="22" width="44" height="44" rx="10" fill="#e6f5ec"/>
+    <text x="40" y="50" text-anchor="middle" font-family="ui-monospace, monospace" font-size="18" font-weight="700" fill="#157347">02</text>
+    <text x="78" y="44" font-family="Figtree, system-ui, sans-serif" font-size="22" font-weight="700" fill="#18181b">Builder</text>
+    <text x="78" y="70" font-family="Figtree, system-ui, sans-serif" font-size="17" fill="#5c5c66">Code &amp; tests</text>
+  </g>
+  <g transform="translate(868, 286)">
+    <rect width="244" height="104" rx="14" fill="#f5f4f0" stroke="#e4e2db" stroke-width="2"/>
+    <rect x="18" y="22" width="44" height="44" rx="10" fill="#f3e8fd"/>
+    <text x="40" y="50" text-anchor="middle" font-family="ui-monospace, monospace" font-size="18" font-weight="700" fill="#7c2db8">03</text>
+    <text x="78" y="44" font-family="Figtree, system-ui, sans-serif" font-size="22" font-weight="700" fill="#18181b">Reviewer</text>
+    <text x="78" y="70" font-family="Figtree, system-ui, sans-serif" font-size="17" fill="#5c5c66">Diff &amp; verify</text>
+  </g>
+  <text x="88" y="520" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#5c5c66">Chat · Board · Agents · Runs · Changes · Memory · Design · Config · Terminal</text>
+</svg>

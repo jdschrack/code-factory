@@ -230,7 +230,7 @@ export class StudioLayers extends LitElement {
       flex: 1;
       min-height: 0;
       overflow: auto;
-      padding: 6px 6px 16px;
+      padding: 6px 6px 28px;
     }
     .tree-item {
       display: flex;
@@ -302,13 +302,13 @@ export class StudioLayers extends LitElement {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-width: 32px;
-      min-height: 32px;
+      min-width: 26px;
+      min-height: 26px;
       border: 0;
       background: transparent;
       cursor: pointer;
       border-radius: var(--_radius);
-      padding: 4px;
+      padding: 3px;
       color: var(--_muted);
     }
     .icon-btn:hover {
@@ -472,7 +472,7 @@ export class StudioLayers extends LitElement {
     const srcDoc = this.realDoc || this.doc;
     const comps = (srcDoc?.components || []).filter(c => this._matchesFilter(c.name, c.tag, c.description));
     return html`
-      <p class="tab-helper">Synced Lit components — editing updates all instances in this design.</p>
+      <p class="tab-helper">Synced Lit components: editing updates all instances in this design.</p>
       <div class="section-head">
         <span>Project Components (${comps.length})</span>
         <button type="button" class="mini-btn mini-btn--tint" @click=${() => this._emit('open-new-component')}>${icon('plus', 14)} New</button>
@@ -536,7 +536,7 @@ export class StudioLayers extends LitElement {
     }
     const inWorkbench = !!this.editingComponentId || !!this.editingBlockId;
     return html`
-      <p class="tab-helper">Reusable starter blocks — drag or insert a copy onto any frame.</p>
+      <p class="tab-helper">Reusable starter blocks: drag or insert a copy onto any frame.</p>
       <div class="section-head">
         <span>Shared Blocks (${blocks.length})</span>
         <button type="button" class="mini-btn mini-btn--tint" @click=${() => this._emit('open-new-block')}>${icon('plus', 14)} New</button>
@@ -687,11 +687,11 @@ export class StudioLayers extends LitElement {
                   type="button"
                   class="tree-row"
                   data-selected=${frameSelected ? 'true' : 'false'}
+                  title=${`${f.name} (${Math.round(f.width)}px · ${f.theme})`}
                   @click=${() => this._emit('select-frame', { frameId: f.id })}
                 >
                   <span class="kind-badge">${Math.round(f.width)}</span>
                   <span class="label">${f.name}</span>
-                  <span class="kind-badge">${f.theme}</span>
                 </button>
                 ${!inWorkbench ? html`
                   <div class="row-actions">

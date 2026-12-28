@@ -241,11 +241,14 @@ export class StudioCanvas extends LitElement {
       cursor: text;
       user-select: text;
     }
+    .artboard-surface [data-has-link="true"] {
+      position: relative;
+    }
     .artboard-surface [data-has-link="true"]::after {
       content: "→";
       position: absolute;
-      top: -10px;
-      right: -10px;
+      top: -8px;
+      right: -8px;
       width: 20px;
       height: 20px;
       border-radius: 999px;

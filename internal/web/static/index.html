@@ -6,15 +6,21 @@
 <meta name="color-scheme" content="light dark">
 <meta name="factory-token" content="{{TOKEN}}">
 <meta name="description" content="Operator console for a multi-agent software factory: chat, issue board, agents, runs and changes.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Beltwright factory">
+<meta property="og:description" content="Operator console for a multi-agent software factory: chat, issue board, agents, runs, diffs, memory, design studio and terminal.">
+<meta property="og:image" content="/static/og-card.svg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Beltwright factory">
+<meta name="twitter:description" content="Operator console for a multi-agent software factory: chat, issue board, agents, runs, diffs, memory, design studio and terminal.">
 <title>Beltwright</title>
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="preload" href="/static/fonts/figtree-300_900-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/chroma.css">
 <link rel="stylesheet" href="/static/styles.css">
-<script src="/static/app.js"></script>
-<script src="/static/config.js"></script>
-<script src="/static/terminal.js"></script>
-<script type="module" src="/static/studio.js"></script>
+<script defer src="/static/app.js"></script>
+<script defer src="/static/config.js"></script>
+<script defer src="/static/terminal.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -38,6 +44,9 @@
     <span class="caption">Alt+number switches screen</span>
     <div class="rail-actions">
       <button id="theme" type="button" class="btn btn--quiet btn--sm">Dark theme</button>
+      <button id="theme-mobile" type="button" class="btn btn--quiet btn--icon mobile-theme-btn" aria-label="Switch to dark theme" title="Switch to dark theme">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
       <button id="help" type="button" class="btn btn--quiet btn--sm">Help</button>
     </div>
   </div>
@@ -74,7 +83,7 @@
         <form id="composer" class="composer">
           <label for="input" class="vh">Message</label>
           <textarea id="input" class="input" rows="3" maxlength="100000" placeholder="Write to the team. Type / for commands."></textarea>
-          <div class="spread">
+          <div class="spread composer-foot">
             <div id="mention-bar" class="row mention-bar" aria-label="Mention an agent"></div>
             <span id="wake" class="caption" role="status"></span>
             <span id="hint" class="hint"></span>
@@ -159,6 +168,7 @@
         <div class="screen-head diff-head">
           <h2 id="diff-title" class="title title--path"><span class="loading">Loading…</span></h2>
           <div class="head-actions diff-actions">
+            <button id="changes-files-toggle" type="button" class="btn btn--quiet btn--sm mobile-filter-btn" aria-expanded="false">Files</button>
             <button id="diff-prev" type="button" class="btn btn--quiet btn--sm" aria-keyshortcuts="K">Prev (K)</button>
             <button id="diff-next" type="button" class="btn btn--quiet btn--sm" aria-keyshortcuts="J">Next (J)</button>
             <div id="diff-mode" class="seg" role="group" aria-label="Diff layout">

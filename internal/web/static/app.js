@@ -15,8 +15,21 @@ const prefers = q => matchMedia(`(prefers-${q})`);
 function applyTheme() {
   const scheme = localStorage.getItem('factory.theme') || (prefers('color-scheme: dark').matches ? 'dark' : 'light');
   document.documentElement.dataset.theme = prefers('contrast: more').matches ? 'hc' : scheme;
+  const label = scheme === 'dark' ? 'Light theme' : 'Dark theme';
   const button = document.getElementById('theme');
-  if (button) button.textContent = scheme === 'dark' ? 'Light theme' : 'Dark theme';
+  if (button) button.textContent = label;
+  const mob = document.getElementById('theme-mobile');
+  if (mob) {
+    const nextLabel = scheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+    mob.setAttribute('aria-label', nextLabel);
+    mob.title = nextLabel;
+    const path = mob.querySelector('path');
+    if (path) {
+      path.setAttribute('d', scheme === 'dark'
+        ? 'M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z'
+        : 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z');
+    }
+  }
 }
 
 function toggleTheme() {
@@ -126,7 +139,13 @@ function md(html) {
   while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('code, a')) texts.push(walker.currentNode);
   for (const t of texts) {
     const parts = t.data.split(MENTION);
-    if (parts.length > 1) t.replaceWith(...parts.map((p, i) => (i % 2 ? h('span', { class: 'mention' }, p) : p)));
+    if (parts.length > 1) {
+      t.replaceWith(...parts.map((p, i) => {
+        if (!(i % 2)) return p;
+        const tight = /^[.,:;!?)]/.test(parts[i + 1] || '');
+        return h('span', { class: 'mention', 'data-punct': tight ? '' : null }, p);
+      }));
+    }
   }
   return root;
 }
@@ -216,7 +235,7 @@ function route() {
   if (tab === 'agents' && S.agents.some(a => a.meta.id === name)) S.selAgent = name;
   if (tab === 'design' && name) {
     S.designDoc = name;
-    $('design-studio')?.openDocById?.(name);
+    ensureStudio().then(s => s?.openDocById?.(name)).catch(() => {});
   }
   if (tab === 'config') {
     const sub = ['agents', 'clis', 'shared', 'project'].includes(name) ? name : 'agents';
@@ -480,7 +499,12 @@ function renderLine() {
   const key = S.agents.map(a => a.meta.id).join();
   if (key !== lineKey) {
     lineKey = key;
-    const cell = (no, name, doing) => [h('span', { class: 'station-no' }, no), h('span', { class: 'station-name' }, name), h('span', { class: 'station-doing' }, doing)];
+    const cell = (no, name, doing) => [
+      h('span', { class: 'station-no' }, no),
+      h('span', { class: 'station-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'station-name' }, name),
+      h('span', { class: 'station-doing' }, doing),
+    ];
     $('line').replaceChildren(
       h('li', { class: 'station' }, h('span', { class: 'station-in' }, cell('00', 'You', 'Intake'))),
       ...S.agents.map(({ meta }, i) => h('li', { class: 'station', id: 'station-' + meta.id, 'data-station': String(i % 6) },
@@ -548,7 +572,7 @@ function buildAgentPanels() {
     h('header', { class: 'card agent-head' },
       h('div', { class: 'row agent-title' },
         h('span', { class: 'station-no' }, stationNo(stationIndex(meta.id))),
-        h('h2', { class: 'title' }, meta.display),
+        h('h3', { class: 'title' }, meta.display),
         h('span', { class: 'tag' }, meta.perm_badge),
         h('span', { class: 'muted' }, meta.role),
         p.cancel),
@@ -557,7 +581,7 @@ function buildAgentPanels() {
         kv('Model', h('dd', null, p.model)), kv('State', p.state), kv('Elapsed', p.elapsed), kv('Channel', p.channel),
         kv('Session', p.session), kv('Queue', p.queue), h('div', { class: 'kv-wide' }, h('dt', null, 'Doing'), p.action)),
       p.error),
-    h('section', { class: 'card activity' }, h('h3', { class: 'card-head' }, 'Live activity'), p.log));
+    h('section', { class: 'card activity' }, h('h4', { class: 'card-head' }, 'Live activity'), p.log));
   }));
 }
 
@@ -572,7 +596,7 @@ function renderUsage(p, meta) {
   }
   p.usage.replaceChildren(h('div', { class: 'stack' },
     !!u.error && (/exit status 127|not found/i.test(u.error)
-      ? h('p', { class: 'caption' }, 'Usage CLI not found on PATH. ', h('a', { href: '#config/clis' }, 'Check binary path in Config'))
+      ? h('p', { class: 'caption' }, 'Usage CLI not found on PATH. ', h('a', { href: '#config/clis', class: 'usage-fix-link' }, 'Check binary path in Config'))
       : h('p', { class: 'error' }, 'Usage unavailable: ' + u.error)),
     u.limits?.length > 0 && h('ul', { class: 'usage', 'aria-label': `${meta.display} subscription usage` }, u.limits.map(l => {
       const fill = h('b');
@@ -604,7 +628,7 @@ function renderAgents() {
     p.channel.textContent = s.channel_name ? '#' + s.channel_name : 'None';
     p.session.textContent = s.session_id || 'None';
     p.queue.textContent = s.queue_len;
-    p.action.textContent = s.current_action || 'Idle';
+    p.action.textContent = s.current_action || 'Waiting for @mention';
     p.error.textContent = s.last_error ? 'Last error: ' + s.last_error : '';
     renderUsage(p, meta);
 
@@ -625,15 +649,13 @@ function renderAgents() {
 const RUN_COLS = [
   { key: 'id', label: 'Run', num: true }, { key: 'agent', label: 'Agent', pick: true }, { key: 'status', label: 'Status', pick: true },
   { key: 'channel_name', label: 'Channel', pick: true }, { key: 'hop', label: 'Hop', num: true },
-  { key: 'started_at', label: 'Started' }, { key: 'finished_at', label: 'Finished' },
+  { key: 'started_at', label: 'Started' },
   { key: 'input_tokens', label: 'Tokens in', num: true }, { key: 'cached_tokens', label: 'Cached', num: true }, { key: 'output_tokens', label: 'Out', num: true },
-  { key: 'memory', label: 'Memory' },
   { key: 'note', label: 'Summary' },
 ];
 const runView = { sort: 'id', desc: true, filter: {} };
 const runNote = r => (r.error || r.summary || '').replace(/[*`#]/g, '').replace(/\s+/g, ' ');
-const runMem = r => ((r.session_reset ? 'reset ' : '') + (r.injected_memory_ids || '')).trim();
-const runValue = (r, key) => (key === 'note' ? runNote(r) : key === 'memory' ? runMem(r) : r[key] ?? '');
+const runValue = (r, key) => (key === 'note' ? runNote(r) : r[key] ?? '');
 // A list column matches exactly, a number column is a minimum, and a text column matches any part.
 const runMatches = r => RUN_COLS.every(c => {
   const want = runView.filter[c.key];
@@ -698,26 +720,36 @@ function renderRuns() {
   $('clear-run-filters').hidden = !filtered;
 
   const cell = (label, v, cls) => h('td', { class: cls, 'data-label': label }, v);
-  const when = (label, t) => h('td', { class: 'when', 'data-label': label, title: t }, t.replace(/^\d{4}-/, '').replace(/:\d{2}( [A-Z]{2,5})?$/, ''));
+  const runDur = (start, end) => {
+    if (!start || !end) return '';
+    const s = Date.parse(start.replace(' ', 'T'));
+    const e = Date.parse(end.replace(' ', 'T'));
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) return '';
+    const sec = Math.round((e - s) / 1000);
+    return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m${sec % 60 ? ` ${sec % 60}s` : ''}`;
+  };
+  const when = (r) => {
+    const short = (r.started_at || '').replace(/^\d{4}-/, '').replace(/:\d{2}( [A-Z]{2,5})?$/, '');
+    const dur = runDur(r.started_at, r.finished_at);
+    const title = r.finished_at ? `Started ${r.started_at} · Finished ${r.finished_at}` : `Started ${r.started_at}`;
+    return h('td', { class: 'when', 'data-label': 'Started', title }, dur ? `${short} · ${dur}` : short);
+  };
   const sum = field => rows.reduce((n, r) => n + r[field], 0).toLocaleString();
   const uncached = rows.reduce((n, r) => n + Math.max(0, r.input_tokens - r.cached_tokens), 0).toLocaleString();
   $('run-totals').replaceChildren(...[['Shown', filtered ? `${rows.length} of ${S.runs.length}` : String(rows.length)], ['Tokens in', sum('input_tokens')], ['Uncached', uncached], ['Cached', sum('cached_tokens')], ['Tokens out', sum('output_tokens')]]
     .map(([label, v]) => h('div', null, h('dt', null, label), h('dd', { class: 'num' }, v))));
   $('run-rows').replaceChildren(...rows.map(r => {
     const note = runNote(r) || 'No summary';
-    const memIds = (r.injected_memory_ids || '').split(',').map(s => s.trim()).filter(Boolean);
-    const memCell = h('td', { 'data-label': 'Memory' },
-      r.session_reset && h('span', { class: 'tag', 'data-status': 'interrupted', title: 'Session auto-reset after idle cache expiry' }, 'reset'),
-      ...memIds.map(id => h('button', { type: 'button', class: 'mem-id-link', onclick: () => openMemory(id) }, id)),
-      !r.session_reset && !memIds.length && h('span', { class: 'muted' }, '—'));
     return h('tr', null,
       cell('Run', String(r.id), 'num'),
       h('td', { class: 'who', 'data-label': 'Agent', 'data-station': station(r.agent) }, r.agent),
-      cell('Status', h('span', { class: 'tag', 'data-status': r.status }, r.status)),
+      cell('Status', [
+        h('span', { class: 'tag', 'data-status': r.status }, r.status),
+        r.session_reset && h('span', { class: 'tag', 'data-status': 'interrupted', title: 'Session auto-reset after idle cache expiry' }, 'reset'),
+      ]),
       cell('Channel', r.channel_name ? '#' + r.channel_name : 'No channel', 'chan'), cell('Hop', String(r.hop), 'num'),
-      when('Started', r.started_at), when('Finished', r.finished_at || 'Not finished'),
+      when(r),
       cell('Tokens in', r.input_tokens.toLocaleString(), 'num'), cell('Cached', r.cached_tokens.toLocaleString(), 'num'), cell('Out', r.output_tokens.toLocaleString(), 'num'),
-      memCell,
       h('td', { class: 'wrap', 'data-label': 'Summary', title: note }, note));
   }));
   if (!rows.length) {
@@ -853,8 +885,8 @@ function renderBoard() {
           if (all.some(i => i.key === key && i.status !== col)) move(key, col);
         },
       },
-      h('h3', { class: 'card-head' }, col, h('span', { class: 'count' }, String(mine.length))),
-      hidden ? null : mine.length ? mine.slice(0, limit).map(card) : h('p', { class: 'muted column-empty' }, filtered ? 'No matches' : 'Empty'),
+      h('h3', { class: 'card-head' }, col, ' ', h('span', { class: 'count' }, String(mine.length))),
+      hidden ? null : mine.length ? mine.slice(0, limit).map(card) : h('p', { class: 'muted column-empty' }, filtered ? 'No matches' : 'No issues yet'),
       !hidden && mine.length > limit && h('button', {
         type: 'button', class: 'btn btn--quiet btn--sm',
         onclick: () => { S.boardMore[col] = (S.boardMore[col] || 0) + page; renderBoard(); },
@@ -1005,6 +1037,8 @@ const changeLink = (repo, f) => h('a', {
     S.changeSel = { repo, path: f.path };
     diffShown = null;
     $('diff').scrollTop = 0;
+    $('tab-changes')?.classList.remove('files-open');
+    $('changes-files-toggle')?.setAttribute('aria-expanded', 'false');
     loadDiff().catch(fail);
   },
 },
@@ -1072,6 +1106,8 @@ function renderChangeFiles() {
   const sum = key => files.reduce((n, f) => n + (f[key] || 0), 0);
   $('change-totals').textContent = files.length
     ? `+${sum('added')} \u2212${sum('removed')} \u00b7 ${files.filter(f => S.seen.has(seenKey(f.repo, f))).length} of ${files.length} viewed` : '';
+  const filesToggle = $('changes-files-toggle');
+  if (filesToggle) filesToggle.textContent = files.length ? `Files (${files.length})` : 'Files';
 
   $('change-files').replaceChildren(...grouped(shown, r => splitRepo(r.repo)[0]).map(([worktree, repos]) =>
     changeGroup(`worktree:${worktree}`, worktree, repos.reduce((n, r) => n + r.files.length, 0), repos.map(({ repo, files }) =>
@@ -1398,6 +1434,22 @@ async function rebuildMemory() {
 
 const setTitle = () => { document.title = `${S.tab[0].toUpperCase() + S.tab.slice(1)} · ${S.project} factory`; };
 
+let studioReady;
+function ensureStudio() {
+  if (!studioReady) {
+    studioReady = import('/static/studio.js').then(() => {
+      const studio = $('design-studio');
+      if (studio) {
+        studio.projectName = S.project;
+        studio.agents = S.agents;
+        studio.channels = S.channels;
+      }
+      return studio;
+    });
+  }
+  return studioReady;
+}
+
 function switchTab(tab) {
   S.tab = tab;
   setTitle();
@@ -1421,7 +1473,10 @@ function switchTab(tab) {
     loadChanges().catch(fail);
   }
   if (tab === 'memory') loadMemory();
-  if (tab === 'design') $('design-studio')?.refreshFromServer?.(false);
+  if (tab === 'design') ensureStudio().then(s => {
+    s?.refreshFromServer?.(false);
+    if (S.designDoc) s?.openDocById?.(S.designDoc);
+  }).catch(fail);
   if (tab === 'config') window.FactoryConfig?.load?.(false);
   window.FactoryTerminal?.onTabChange?.(tab === 'terminal');
   if (tab === 'terminal') window.FactoryTerminal?.open?.();
@@ -1556,6 +1611,10 @@ async function boot() {
     const open = $('tab-runs').classList.toggle('filters-open');
     e.currentTarget.setAttribute('aria-expanded', String(open));
   });
+  $('changes-files-toggle')?.addEventListener('click', e => {
+    const open = $('tab-changes').classList.toggle('files-open');
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+  });
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
@@ -1575,6 +1634,7 @@ async function boot() {
   $('archive').addEventListener('click', archive);
   $('help').addEventListener('click', openHelp);
   $('theme').addEventListener('click', toggleTheme);
+  $('theme-mobile')?.addEventListener('click', toggleTheme);
   applyTheme();
   $('alert-close').addEventListener('click', () => { $('alert').hidden = true; });
   $('modal-close').addEventListener('click', () => $('modal').close());
@@ -1642,6 +1702,7 @@ async function boot() {
     loadBoard();
     loadChanges().catch(fail);
     loadMemory();
+    api('GET', '/api/design/docs').then(d => setCount('design', (d.docs || []).length), () => {});
     window.FactoryConfig?.load?.(true);
     window.FactoryTerminal?.init?.();
   } catch (err) {

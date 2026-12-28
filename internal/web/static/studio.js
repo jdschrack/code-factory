@@ -218,7 +218,7 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
       flex: 1;
       min-height: 0;
       overflow: auto;
-      padding: 6px 6px 16px;
+      padding: 6px 6px 28px;
     }
     .tree-item {
       display: flex;
@@ -290,13 +290,13 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-width: 32px;
-      min-height: 32px;
+      min-width: 26px;
+      min-height: 26px;
       border: 0;
       background: transparent;
       cursor: pointer;
       border-radius: var(--_radius);
-      padding: 4px;
+      padding: 3px;
       color: var(--_muted);
     }
     .icon-btn:hover {
@@ -386,7 +386,7 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
       </div>
       ${(t.children||[]).map(d=>this._renderNode(d,e,i+1))}
     `}_renderComponentsTab(){let t=this.realDoc||this.doc,e=(t?.components||[]).filter(i=>this._matchesFilter(i.name,i.tag,i.description));return c`
-      <p class="tab-helper">Synced Lit components — editing updates all instances in this design.</p>
+      <p class="tab-helper">Synced Lit components: editing updates all instances in this design.</p>
       <div class="section-head">
         <span>Project Components (${e.length})</span>
         <button type="button" class="mini-btn mini-btn--tint" @click=${()=>this._emit("open-new-component")}>${h("plus",14)} New</button>
@@ -430,7 +430,7 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
         `}
       </div>
     `}_renderBlocksTab(){let t=(this.blockLibrary?.blocks||[]).filter(n=>this._matchesFilter(n.name,n.group,n.description)),e=new Map;for(let n of t){let o=n.group||"Custom";e.has(o)||e.set(o,[]),e.get(o).push(n)}let i=!!this.editingComponentId||!!this.editingBlockId;return c`
-      <p class="tab-helper">Reusable starter blocks — drag or insert a copy onto any frame.</p>
+      <p class="tab-helper">Reusable starter blocks: drag or insert a copy onto any frame.</p>
       <div class="section-head">
         <span>Shared Blocks (${t.length})</span>
         <button type="button" class="mini-btn mini-btn--tint" @click=${()=>this._emit("open-new-block")}>${h("plus",14)} New</button>
@@ -552,11 +552,11 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
                   type="button"
                   class="tree-row"
                   data-selected=${d?"true":"false"}
+                  title=${`${r.name} (${Math.round(r.width)}px \xB7 ${r.theme})`}
                   @click=${()=>this._emit("select-frame",{frameId:r.id})}
                 >
                   <span class="kind-badge">${Math.round(r.width)}</span>
                   <span class="label">${r.name}</span>
-                  <span class="kind-badge">${r.theme}</span>
                 </button>
                 ${n?"":c`
                   <div class="row-actions">
@@ -779,11 +779,14 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
       cursor: text;
       user-select: text;
     }
+    .artboard-surface [data-has-link="true"] {
+      position: relative;
+    }
     .artboard-surface [data-has-link="true"]::after {
       content: "→";
       position: absolute;
-      top: -10px;
-      right: -10px;
+      top: -8px;
+      right: -8px;
       width: 20px;
       height: 20px;
       border-radius: 999px;
@@ -2701,13 +2704,17 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
       white-space: nowrap;
       flex: none;
       box-shadow: var(--_shadow-xs);
-      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
     .toolbar button.icon-btn {
       min-width: 32px;
       padding: 0;
     }
-    .toolbar button:hover:not(:disabled) { background: var(--_hover); }
+    .toolbar button:hover:not(:disabled) {
+      background: var(--_hover);
+      border-color: var(--_muted);
+      box-shadow: 0 2px 6px rgb(24 24 27 / 0.1);
+    }
     .toolbar button[aria-pressed="true"] {
       background: var(--_accent-soft);
       color: var(--_accent-text);
@@ -3218,7 +3225,7 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
                 <button
                   type="button"
                   aria-pressed=${this._activeTool===a.id}
-                  aria-label=${a.hint}
+                  aria-label=${`${a.label} (${a.key})`}
                   title=${a.hint}
                   @click=${()=>{this._activeTool=a.id,this._insertMenuOpen=!1}}
                 >${h(a.iconName,16)}</button>
@@ -3230,8 +3237,8 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
                   aria-haspopup="menu"
                   aria-expanded=${this._insertMenuOpen}
                   aria-pressed=${!!f}
-                  aria-label=${f?`${f.hint} \u2014 Insert shapes or controls`:"Insert shapes or controls"}
-                  title=${f?`${f.hint} \u2014 Shapes & controls (R, O, L, B, I)`:"Insert shapes & controls (R, O, L, B, I)"}
+                  aria-label=${f?`Insert: ${f.label} (${f.key})`:"Insert shapes or controls"}
+                  title=${f?`${f.hint} \xB7 Shapes & controls (R, O, L, B, I)`:"Insert shapes & controls (R, O, L, B, I)"}
                   @click=${()=>{this._insertMenuOpen=!this._insertMenuOpen,this._fileMenuOpen=!1,this._zoomMenuOpen=!1}}
                 >${h(f?f.iconName:"rect",16)}${h("chevronDown",12)}</button>
                 ${this._insertMenuOpen?c`
@@ -3255,7 +3262,7 @@ var It=globalThis,St=It.ShadowRoot&&(It.ShadyCSS===void 0||It.ShadyCSS.nativeSha
                   <button
                     type="button"
                     aria-pressed=${this._activeTool==="pin"}
-                    aria-label=${a.hint}
+                    aria-label=${`${a.label} (${a.key})`}
                     title=${a.hint}
                     @click=${()=>{this._activeTool="pin",this._insertMenuOpen=!1}}
                   >${h(a.iconName,16)}</button>

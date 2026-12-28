@@ -336,3 +336,27 @@ func highlightLines(path, source string) []string {
 	}
 	return lines
 }
+
+func highlightCodeBlock(lang, source string) (string, bool) {
+	if source == "" || lang == "" {
+		return "", false
+	}
+	lexer := lexers.Get(lang)
+	if lexer == nil {
+		return "", false
+	}
+	tokens, err := chroma.Coalesce(lexer).Tokenise(nil, source)
+	if err != nil {
+		return "", false
+	}
+	var b strings.Builder
+	for _, token := range tokens.Tokens() {
+		text := html.EscapeString(token.Value)
+		if class := tokenClass(token.Type); class != "" {
+			fmt.Fprintf(&b, `<span class="%s">%s</span>`, class, text)
+		} else {
+			b.WriteString(text)
+		}
+	}
+	return b.String(), true
+}

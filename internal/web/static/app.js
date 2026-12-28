@@ -29,9 +29,9 @@ for (const q of ['contrast: more', 'color-scheme: dark']) prefers(q).addEventLis
 const S = {
   channels: [], active: 0, lastId: 0, viewed: {}, loading: Promise.resolve(),
   agents: [], models: {}, relay: {}, runs: [], issues: {}, project: '',
-  selAgent: '', usage: null, tab: 'chat',
+  selAgent: '', usage: null, tab: 'chat', designDoc: '',
   changes: [], changeSel: null, changeWs: null, changeSlot: 'all',
-  diffMode: localStorage.getItem('factory.diffMode') === 'unified' ? 'unified' : 'split',
+  diffMode: localStorage.getItem('factory.diffMode') || (matchMedia('(max-width: 47.99em)').matches ? 'unified' : 'split'),
   boardEpic: '', boardMore: {}, doneHidden: localStorage.getItem('factory.showDone') === '0',
   seen: new Set(JSON.parse(localStorage.getItem('factory.seen') || '[]')),
   memory: [], memScopes: [], memKinds: ['reuse', 'ruling', 'pitfall', 'decision'],
@@ -112,7 +112,13 @@ function md(html) {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
   }
-  for (const pre of root.querySelectorAll('pre')) wrap(pre, h('div', { class: 'code' }, h('div', { class: 'code-bar' }, copyButton(pre))));
+  for (const pre of root.querySelectorAll('pre')) {
+    const langMatch = pre.querySelector('code')?.className.match(/\blanguage-([a-z0-9_-]+)/i);
+    const bar = h('div', { class: 'code-bar' },
+      h('span', { class: 'code-lang' }, langMatch ? langMatch[1] : 'code'),
+      copyButton(pre));
+    wrap(pre, h('div', { class: 'code' }, bar));
+  }
   for (const t of root.querySelectorAll('table')) wrap(t, h('div', { class: 'table-wrap' }));
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -166,7 +172,7 @@ function formDialog(title, action, submit, ...fields) {
   openModal(title, form);
 }
 
-// ---- Routing: the URL hash is "#<tab>", "#chat/<channel>", "#agents/<agent>" or "#config/<section>", so a refresh or a bookmark lands on the same screen ----
+// ---- Routing: the URL hash is "#<tab>", "#chat/<channel>", "#agents/<agent>", "#design/<doc>" or "#config/<section>", so a refresh or a bookmark lands on the same screen ----
 
 const activeChannel = () => S.channels.find(c => c.id === S.active);
 const nearBottom = (el, px) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
@@ -175,8 +181,8 @@ const nearBottom = (el, px) => el.scrollHeight - el.scrollTop - el.clientHeight 
 function hashParts() {
   try {
     const parts = location.hash.slice(1).split('/').map(decodeURIComponent);
-    // Only Chat, Agents and Config take a suffix: "#runs/x" is not a valid address.
-    if (TABS.includes(parts[0]) && parts.length <= (['chat', 'agents', 'config'].includes(parts[0]) ? 2 : 1)) return parts;
+    // Only Chat, Agents, Design and Config take a suffix: "#runs/x" is not a valid address.
+    if (TABS.includes(parts[0]) && parts.length <= (['chat', 'agents', 'design', 'config'].includes(parts[0]) ? 2 : 1)) return parts;
   } catch { /* a hand-edited bookmark with a broken % escape */ }
   return ['chat', 'general'];
 }
@@ -186,6 +192,7 @@ function writeHash() {
   const cfgSub = window.FactoryConfig?.getSubtab?.() || 'agents';
   const hash = S.tab === 'chat' && ch ? 'chat/' + encodeURIComponent(ch.name)
     : S.tab === 'agents' ? 'agents/' + S.selAgent
+    : S.tab === 'design' && S.designDoc ? 'design/' + encodeURIComponent(S.designDoc)
     : S.tab === 'config' ? 'config/' + cfgSub
     : S.tab;
   if (location.hash.slice(1) !== hash) location.hash = hash;
@@ -207,6 +214,10 @@ function route() {
     if (ch && ch.id !== S.active) selectChannel(ch.id);
   }
   if (tab === 'agents' && S.agents.some(a => a.meta.id === name)) S.selAgent = name;
+  if (tab === 'design' && name) {
+    S.designDoc = name;
+    $('design-studio')?.openDocById?.(name);
+  }
   if (tab === 'config') {
     const sub = ['agents', 'clis', 'shared', 'project'].includes(name) ? name : 'agents';
     window.FactoryConfig?.setSubtab?.(sub, { fromRoute: true });
@@ -560,7 +571,9 @@ function renderUsage(p, meta) {
     return;
   }
   p.usage.replaceChildren(h('div', { class: 'stack' },
-    !!u.error && h('p', { class: 'error' }, 'Usage unavailable: ' + u.error),
+    !!u.error && (/exit status 127|not found/i.test(u.error)
+      ? h('p', { class: 'caption' }, 'Usage CLI not found on PATH. ', h('a', { href: '#config/clis' }, 'Check binary path in Config'))
+      : h('p', { class: 'error' }, 'Usage unavailable: ' + u.error)),
     u.limits?.length > 0 && h('ul', { class: 'usage', 'aria-label': `${meta.display} subscription usage` }, u.limits.map(l => {
       const fill = h('b');
       fill.style.width = l.used + '%';
@@ -586,7 +599,7 @@ function renderAgents() {
 
     if (p.model.tagName === 'SELECT' && document.activeElement !== p.model) p.model.value = s.model;
     p.cancel.disabled = s.state !== 'running' && !s.queue_len;
-    p.state.textContent = s.state;
+    p.state.textContent = s.state ? s.state[0].toUpperCase() + s.state.slice(1) : 'Idle';
     p.elapsed.textContent = elapsed(s);
     p.channel.textContent = s.channel_name ? '#' + s.channel_name : 'None';
     p.session.textContent = s.session_id || 'None';
@@ -644,7 +657,7 @@ function buildRunHead() {
   const filter = c => {
     const el = c.pick
       ? h('select', { class: 'select', 'data-key': c.key, 'aria-label': `Filter by ${c.label}` }, h('option', { value: '' }, 'All'))
-      : h('input', { class: 'input', 'data-key': c.key, type: c.num ? 'number' : 'search', min: c.num ? '0' : null, placeholder: c.num ? '\u2265' : 'contains', 'aria-label': c.num ? `Minimum ${c.label}` : `${c.label} contains` });
+      : h('input', { class: 'input', 'data-key': c.key, type: c.num ? 'number' : 'search', min: c.num ? '0' : null, placeholder: c.num ? '\u2265' : 'filter', 'aria-label': c.num ? `Minimum ${c.label}` : `${c.label} contains` });
     el.addEventListener('input', () => {
       runView.filter[c.key] = el.value.trim();
       renderRuns();
@@ -685,7 +698,7 @@ function renderRuns() {
   $('clear-run-filters').hidden = !filtered;
 
   const cell = (label, v, cls) => h('td', { class: cls, 'data-label': label }, v);
-  const when = (label, t) => h('td', { class: 'when', 'data-label': label, title: t }, t.replace(/^\d{4}-/, '').replace(/ [A-Z]{2,5}$/, ''));
+  const when = (label, t) => h('td', { class: 'when', 'data-label': label, title: t }, t.replace(/^\d{4}-/, '').replace(/:\d{2}( [A-Z]{2,5})?$/, ''));
   const sum = field => rows.reduce((n, r) => n + r[field], 0).toLocaleString();
   const uncached = rows.reduce((n, r) => n + Math.max(0, r.input_tokens - r.cached_tokens), 0).toLocaleString();
   $('run-totals').replaceChildren(...[['Shown', filtered ? `${rows.length} of ${S.runs.length}` : String(rows.length)], ['Tokens in', sum('input_tokens')], ['Uncached', uncached], ['Cached', sum('cached_tokens')], ['Tokens out', sum('output_tokens')]]
@@ -1392,7 +1405,7 @@ function switchTab(tab) {
     const btn = $('tabbtn-' + name);
     if (name === tab) {
       btn.setAttribute('aria-current', 'page');
-      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      btn.scrollIntoView({ block: 'nearest', inline: 'center' });
     } else {
       btn.removeAttribute('aria-current');
     }
@@ -1529,6 +1542,34 @@ async function boot() {
   });
   $('feed').addEventListener('scroll', () => { if (nearBottom($('feed'), 80)) $('jump').hidden = true; });
   $('jump').addEventListener('click', () => { $('feed').scrollTop = $('feed').scrollHeight; });
+  $('story-toggle')?.addEventListener('click', e => {
+    const story = document.querySelector('#tab-chat .story');
+    if (!story) return;
+    const open = story.classList.toggle('is-open');
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+  });
+  $('board-filter-toggle')?.addEventListener('click', e => {
+    const open = $('tab-board').classList.toggle('filters-open');
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+  });
+  $('runs-filter-toggle')?.addEventListener('click', e => {
+    const open = $('tab-runs').classList.toggle('filters-open');
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+  });
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      document.querySelector('.rail-nav a[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+      if (!localStorage.getItem('factory.diffMode')) {
+        const nextMode = matchMedia('(max-width: 47.99em)').matches ? 'unified' : 'split';
+        if (nextMode !== S.diffMode) {
+          S.diffMode = nextMode;
+          if (S.tab === 'changes') loadDiff().catch(() => {});
+        }
+      }
+    }, 120);
+  });
   $('new-channel').addEventListener('click', newChannelDialog);
   $('edit-branch').addEventListener('click', editBranch);
   $('archive').addEventListener('click', archive);
@@ -1575,6 +1616,11 @@ async function boot() {
   if (studio) {
     studio.addEventListener('studio-toast', e => toast(e.detail.message, e.detail.error));
     studio.addEventListener('studio-docs-changed', e => setCount('design', e.detail.count || 0));
+    studio.addEventListener('studio-doc-selected', e => {
+      S.designDoc = e.detail?.docId || '';
+      $('tabbtn-design').href = S.designDoc ? '#design/' + encodeURIComponent(S.designDoc) : '#design';
+      if (S.tab === 'design') writeHash();
+    });
   }
   window.FactoryConfig?.setup?.({ api, h, $, toast, fail, formDialog, setCount, reloadBootstrap, go, writeHash, stop });
   window.FactoryTerminal?.setup?.({ api, h, $, toast, fail, formDialog, setCount, token: TOKEN });

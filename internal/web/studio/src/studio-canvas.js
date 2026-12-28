@@ -701,8 +701,24 @@ export class StudioCanvas extends LitElement {
     window.addEventListener('pointerdown', this._closeCtx);
   }
 
+  firstUpdated() {
+    const vp = this.renderRoot.querySelector('.viewport');
+    if (vp && typeof ResizeObserver !== 'undefined') {
+      this._lastVpW = Math.round(vp.getBoundingClientRect().width);
+      this._vpResizeObserver = new ResizeObserver(entries => {
+        const w = Math.round(entries[0]?.contentRect?.width || 0);
+        if (w >= 120 && Math.abs(w - (this._lastVpW || 0)) >= 40) {
+          this._lastVpW = w;
+          this.fitToPage();
+        }
+      });
+      this._vpResizeObserver.observe(vp);
+    }
+  }
+
   disconnectedCallback() {
     window.removeEventListener('pointerdown', this._closeCtx);
+    this._vpResizeObserver?.disconnect();
     super.disconnectedCallback();
   }
 
@@ -722,13 +738,14 @@ export class StudioCanvas extends LitElement {
     if (rect.width < 100 || rect.height < 100) return;
 
     const first = page.frames[0];
-    const padX = 56;
-    const padY = 128;
-    const availW = Math.max(240, rect.width - padX * 2);
-    const availH = Math.max(240, rect.height - padY);
+    const compact = rect.width < 520;
+    const padX = compact ? 16 : 56;
+    const padY = compact ? 76 : 128;
+    const availW = Math.max(180, rect.width - padX * 2);
+    const availH = Math.max(200, rect.height - padY);
     const zoom = Math.min(1, Math.max(0.32, +Math.min(availW / (first.width || 390), availH / ((first.height || 780) + 40)).toFixed(2)));
-    const panX = Math.round(Math.max(24, (rect.width - (first.width || 390) * zoom) / 2) - (first.x || 0) * zoom);
-    const panY = Math.round(52 - (first.y || 0) * zoom);
+    const panX = Math.round(Math.max(padX, (rect.width - (first.width || 390) * zoom) / 2) - (first.x || 0) * zoom);
+    const panY = Math.round((compact ? 24 : 52) - (first.y || 0) * zoom);
     this._emit('viewport-change', { zoom, panX, panY });
   }
 
@@ -1389,7 +1406,7 @@ export class StudioCanvas extends LitElement {
             </div>
           ` : ''}
 
-          ${this.activeTool && this.activeTool !== 'select' ? (() => {
+          ${this.activeTool && this.activeTool !== 'select' && this.activeTool !== 'hand' ? (() => {
             const toolMeta = getCanvasTool(this.activeTool);
             return html`
               <div class="tool-banner" role="status" aria-live="polite" @pointerdown=${e => e.stopPropagation()}>

@@ -179,13 +179,14 @@ export class FactoryDesignStudio extends LitElement {
     .tool-strip .tool-trigger {
       border: 0;
       background: transparent;
-      min-height: 28px;
-      padding: 0 7px;
+      min-width: 32px;
+      min-height: 30px;
+      padding: 0 6px;
       border-radius: var(--_radius-sm);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: 2px;
       font-size: 0.78rem;
       font-weight: 600;
       color: var(--_muted);
@@ -443,8 +444,9 @@ export class FactoryDesignStudio extends LitElement {
       display: grid;
       grid-template-columns: var(--col-left) minmax(0, 1fr) var(--col-right);
     }
-    .workspace.hide-left { --col-left: 0px; }
-    .workspace.hide-right { --col-right: 0px; }
+    .workspace.hide-left { grid-template-columns: minmax(0, 1fr) var(--col-right); }
+    .workspace.hide-right { grid-template-columns: var(--col-left) minmax(0, 1fr); }
+    .workspace.hide-left.hide-right { grid-template-columns: minmax(0, 1fr); }
     .workspace.hide-left studio-layers { display: none; }
     .workspace.hide-right studio-inspector { display: none; }
 
@@ -498,7 +500,10 @@ export class FactoryDesignStudio extends LitElement {
         min-height: 36px;
       }
       .toolbar button.icon-btn { min-width: 36px; }
-      .workspace {
+      .workspace,
+      .workspace.hide-left,
+      .workspace.hide-right,
+      .workspace.hide-left.hide-right {
         grid-template-columns: minmax(0, 1fr);
       }
       .workspace studio-layers,
@@ -748,7 +753,12 @@ export class FactoryDesignStudio extends LitElement {
     this._panX = 28;
     this._panY = 24;
     this._status = '';
+    this._statusTitle = '';
+    this._statusTone = 'saved';
     this._liveBadge = '';
+    this._saveError = null;
+    this._conflict = null;
+    this._requestedDocId = '';
     this._undo = [];
     this._redo = [];
     this._undoCount = 0;
@@ -757,11 +767,15 @@ export class FactoryDesignStudio extends LitElement {
     this._blockRedo = [];
     this._blockUndoCount = 0;
     this._blockRedoCount = 0;
+    this._lastCoalesceKey = '';
+    this._lastCoalesceAt = 0;
     this._saveTimer = null;
     this._saving = false;
     this._newDialogOpen = false;
     this._newDocName = '';
     this._newDocStarter = true;
+    this._renameDocModal = null;
+    this._renamePageModal = null;
     this._pendingPin = null;
     this._pendingPinBody = '';
     this._pendingPinChannel = 0;
@@ -774,6 +788,7 @@ export class FactoryDesignStudio extends LitElement {
     this._blockModal = null;
     this._fileMenuOpen = false;
     this._zoomMenuOpen = false;
+    this._insertMenuOpen = false;
     this._mobilePane = 'canvas';
     this._showLeft = true;
     this._showRight = true;
@@ -782,20 +797,75 @@ export class FactoryDesignStudio extends LitElement {
     this._undoBanner = null;
     this._undoBannerTimer = null;
     this._blockSaveTimer = null;
+    this._lastFocusBeforeModal = null;
     this._closeMenus = () => {
       if (this._fileMenuOpen) this._fileMenuOpen = false;
       if (this._zoomMenuOpen) this._zoomMenuOpen = false;
+      if (this._insertMenuOpen) this._insertMenuOpen = false;
     };
 
     this._onKeyDown = e => {
       if (!this.offsetParent) return; // hidden tab
+
+      // Handle Escape BEFORE the input/textarea/select guard so Escape always closes modals/menus or exits active drawing tool.
+      if (e.key === 'Escape') {
+        if (this._previewOpen) return; // handled by studio-preview
+        if (this._hasOpenModal()) {
+          e.preventDefault();
+          this._closeAllModals();
+          return;
+        }
+        if (this._fileMenuOpen || this._zoomMenuOpen || this._insertMenuOpen) {
+          e.preventDefault();
+          this._closeMenus();
+          return;
+        }
+        if (this._activeTool !== 'select') {
+          e.preventDefault();
+          this._activeTool = 'select';
+          return;
+        }
+        return;
+      }
+
+      if (e.key === 'Tab' && this._hasOpenModal()) {
+        this._trapModalFocus(e);
+        return;
+      }
+
+      if (this._hasOpenModal() || this._previewOpen) return;
       if (e.composedPath().some(el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el?.tagName) || el?.isContentEditable)) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+
+      const mod = e.ctrlKey || e.metaKey;
+      const lower = e.key.toLowerCase();
+
+      if (mod && lower === 'z') {
         e.preventDefault();
         if (e.shiftKey) this._doRedo(); else this._doUndo();
+      } else if (mod && lower === 'd') {
+        e.preventDefault();
+        if (this._selectedNodeId) {
+          this._duplicateNode(this._selectedNodeId);
+        } else if (this._selectedFrameId && !this._editingComponentId && !this._editingBlockId) {
+          this._duplicateFrame(this._selectedFrameId);
+        }
+      } else if (mod && e.key === '0') {
+        e.preventDefault();
+        this._fitCanvas();
+      } else if (!e.altKey && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        this._zoom = Math.min(2.5, +(this._zoom + 0.15).toFixed(2));
+      } else if (!e.altKey && e.key === '-') {
+        e.preventDefault();
+        this._zoom = Math.max(0.25, +(this._zoom - 0.15).toFixed(2));
+      } else if (!mod && !e.altKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        if (this._selectedNodeId && this._nudgeSelectedNode(e.key, e.shiftKey ? 16 : 4)) {
+          e.preventDefault();
+        }
       } else if (e.key === '?') {
         e.preventDefault();
-        this._helpOpen = !this._helpOpen;
+        if (this._helpOpen) this._closeModal(() => { this._helpOpen = false; });
+        else this._openModal(() => { this._helpOpen = true; });
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (this._selectedNodeId) {
           e.preventDefault();
@@ -804,18 +874,8 @@ export class FactoryDesignStudio extends LitElement {
           e.preventDefault();
           this._deleteFrame(this._selectedFrameId);
         }
-      } else if (e.key === 'Escape') {
-        this._activeTool = 'select';
-        this._pendingPin = null;
-        this._newDialogOpen = false;
-        this._compModal = null;
-        this._blockModal = null;
-        this._helpOpen = false;
-        this._confirmModal = null;
-        this._fileMenuOpen = false;
-        this._zoomMenuOpen = false;
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        const hit = CANVAS_TOOLS.find(t => t.key.toLowerCase() === e.key.toLowerCase());
+      } else if (!mod && !e.altKey) {
+        const hit = CANVAS_TOOLS.find(t => t.key.toLowerCase() === lower);
         if (hit) {
           e.preventDefault();
           this._activeTool = hit.id;
@@ -873,8 +933,109 @@ export class FactoryDesignStudio extends LitElement {
     this._undoBanner = null;
   }
 
+  _deepActiveElement() {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el;
+  }
+
+  _hasOpenModal() {
+    return !!(
+      this._newDialogOpen ||
+      this._renameDocModal ||
+      this._renamePageModal ||
+      this._pendingPin ||
+      this._compModal ||
+      this._blockModal ||
+      this._helpOpen ||
+      this._confirmModal
+    );
+  }
+
+  _openModal(fn, { selectText = false } = {}) {
+    if (!this._hasOpenModal()) {
+      this._lastFocusBeforeModal = this._deepActiveElement();
+    }
+    fn();
+    this.updateComplete.then(() => {
+      const card = this.renderRoot.querySelector('.modal-card');
+      if (!card) return;
+      const target = card.querySelector(
+        'input:not([type="checkbox"]):not([disabled]):not([readonly]), textarea:not([disabled]), select:not([disabled]), button.primary-btn:not([disabled]), button:not([disabled])'
+      );
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+        if (selectText && typeof target.select === 'function') target.select();
+      }
+    });
+  }
+
+  _closeModal(fn) {
+    fn();
+    if (!this._hasOpenModal()) {
+      const prev = this._lastFocusBeforeModal;
+      this._lastFocusBeforeModal = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        this.updateComplete.then(() => prev.focus());
+      }
+    }
+  }
+
+  _closeAllModals() {
+    this._closeModal(() => {
+      this._newDialogOpen = false;
+      this._renameDocModal = null;
+      this._renamePageModal = null;
+      this._pendingPin = null;
+      this._compModal = null;
+      this._blockModal = null;
+      this._helpOpen = false;
+      this._confirmModal = null;
+    });
+  }
+
+  _trapModalFocus(e) {
+    const card = this.renderRoot.querySelector('.modal-card');
+    if (!card) return;
+    const focusables = [...card.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )];
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = this._deepActiveElement();
+    if (e.shiftKey && (active === first || !card.contains(active))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || !card.contains(active))) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  _emitDocSelected(docId) {
+    this.dispatchEvent(new CustomEvent('studio-doc-selected', {
+      detail: { docId: docId || '' },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
+  // Public API for host router to deep-link `#design/<docId>`.
+  async openDocById(docId) {
+    const id = String(docId || '').trim();
+    if (!id) return false;
+    this._requestedDocId = id;
+    if (this._doc?.id === id) return true;
+    return await this._openDoc(id);
+  }
+
   _requestConfirm({ title, message, confirmLabel = 'Delete', onConfirm }) {
-    this._confirmModal = { title, message, confirmLabel, onConfirm };
+    this._openModal(() => {
+      this._confirmModal = { title, message, confirmLabel, onConfirm };
+    });
   }
 
   // Called by host app.js when the Design tab activates or when an SSE `design` event arrives.
@@ -890,22 +1051,31 @@ export class FactoryDesignStudio extends LitElement {
       this._docs = documents || [];
       this._emitDocsCount();
       if (!this._doc && this._docs.length) {
-        await this._openDoc(this._docs[0].id);
+        const preferred = this._requestedDocId && this._docs.find(d => d.id === this._requestedDocId);
+        await this._openDoc(preferred ? preferred.id : this._docs[0].id);
         return;
       }
       if (this._doc) {
         const meta = this._docs.find(d => d.id === this._doc.id);
         if (!meta) {
           this._doc = null;
+          this._conflict = null;
           if (this._docs.length) await this._openDoc(this._docs[0].id);
+          else this._emitDocSelected('');
+          return;
+        }
+        if (this._conflict && this._conflict.docId === this._doc.id) {
           return;
         }
         if (meta.version > this._doc.version && !this._saving) {
           const { document: fresh } = await studioApi.getDoc(this._doc.id);
           this._doc = fresh;
           this._ensureValidSelection();
+          this._status = 'Saved';
+          this._statusTone = 'saved';
+          this._statusTitle = `v${fresh.version} · ${fresh.updated_by || 'saved'}`;
           if (isExternalEvent) {
-            this._liveBadge = `Live update · ${fresh.updated_by || 'agent'} (v${fresh.version})`;
+            this._liveBadge = `Live update · ${fresh.updated_by || 'agent'}`;
             clearTimeout(this._liveTimer);
             this._liveTimer = setTimeout(() => { this._liveBadge = ''; }, 4000);
           }
@@ -920,6 +1090,9 @@ export class FactoryDesignStudio extends LitElement {
     try {
       const { document: doc } = await studioApi.getDoc(id);
       this._doc = doc;
+      this._requestedDocId = doc.id;
+      this._conflict = null;
+      this._saveError = null;
       this._undo = [];
       this._redo = [];
       this._syncUndoCounts();
@@ -929,11 +1102,16 @@ export class FactoryDesignStudio extends LitElement {
       this._selectedPinId = '';
       this._editingComponentId = '';
       this._editingBlockId = '';
-      this._status = `v${doc.version} · ${doc.updated_by || 'saved'}`;
+      this._status = 'Saved';
+      this._statusTone = 'saved';
+      this._statusTitle = `v${doc.version} · ${doc.updated_by || 'saved'}`;
+      this._emitDocSelected(doc.id);
       this._syncContext();
       this.updateComplete.then(() => requestAnimationFrame(() => this._fitCanvas()));
+      return true;
     } catch (err) {
       this._notify(err.message, true);
+      return false;
     }
   }
 
@@ -967,13 +1145,19 @@ export class FactoryDesignStudio extends LitElement {
     }).catch(() => {});
   }
 
-  _mutate(fn, recordUndo = true) {
+  _mutate(fn, recordUndo = true, coalesceKey = '') {
     if (!this._doc) return;
     const prev = cloneDoc(this._doc);
     const next = cloneDoc(this._doc);
     fn(next);
     if (recordUndo) {
-      this._undo = [...this._undo.slice(-39), prev];
+      const now = Date.now();
+      const shouldCoalesce = coalesceKey && coalesceKey === this._lastCoalesceKey && (now - this._lastCoalesceAt) < 800 && this._undo.length > 0;
+      if (!shouldCoalesce) {
+        this._undo = [...this._undo.slice(-39), prev];
+      }
+      this._lastCoalesceKey = coalesceKey;
+      this._lastCoalesceAt = now;
       this._redo = [];
       this._syncUndoCounts();
     }
@@ -983,6 +1167,8 @@ export class FactoryDesignStudio extends LitElement {
 
   _scheduleSave() {
     this._status = 'Saving…';
+    this._statusTone = 'saving';
+    this._statusTitle = 'Saving changes…';
     clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => this._flushSave(), 250);
   }
@@ -990,20 +1176,32 @@ export class FactoryDesignStudio extends LitElement {
   async _flushSave() {
     if (!this._doc) return;
     this._saving = true;
+    this._status = 'Saving…';
+    this._statusTone = 'saving';
     const snapshot = this._doc;
     try {
       const { document: saved } = await studioApi.saveDoc(snapshot.id, snapshot, snapshot.version);
       this._doc = saved;
-      this._status = `v${saved.version} · saved`;
+      this._saveError = null;
+      this._conflict = null;
+      this._status = 'Saved';
+      this._statusTone = 'saved';
+      this._statusTitle = `v${saved.version} · saved`;
       const { documents } = await studioApi.listDocs();
       this._docs = documents || [];
       this._emitDocsCount();
     } catch (err) {
       if (err.status === 409) {
-        this._notify('File changed on disk — reloading latest version.', false);
-        await this._openDoc(snapshot.id);
+        this._conflict = { docId: snapshot.id };
+        this._saveError = null;
+        this._status = 'Conflict';
+        this._statusTone = 'conflict';
+        this._statusTitle = 'Design was updated on disk — choose Reload latest or Save my copy';
       } else {
+        this._saveError = { kind: 'doc', message: err.message };
         this._status = 'Save failed';
+        this._statusTone = 'error';
+        this._statusTitle = err.message;
         this._notify(err.message, true);
       }
     } finally {
@@ -1012,18 +1210,82 @@ export class FactoryDesignStudio extends LitElement {
   }
 
   _scheduleBlockSave() {
-    this._status = 'Saving blocks…';
+    this._status = 'Saving…';
+    this._statusTone = 'saving';
+    this._statusTitle = 'Saving shared blocks…';
     clearTimeout(this._blockSaveTimer);
-    this._blockSaveTimer = setTimeout(async () => {
-      try {
-        const saved = await studioApi.saveBlocks(this._blockLibrary);
-        this._blockLibrary = saved;
-        this._status = `Blocks v${saved.version} · saved`;
-      } catch (err) {
-        this._status = 'Block save failed';
+    this._blockSaveTimer = setTimeout(() => this._flushBlockSave(), 250);
+  }
+
+  async _flushBlockSave() {
+    this._status = 'Saving…';
+    this._statusTone = 'saving';
+    try {
+      const saved = await studioApi.saveBlocks(this._blockLibrary);
+      this._blockLibrary = saved;
+      this._saveError = null;
+      this._status = 'Saved';
+      this._statusTone = 'saved';
+      this._statusTitle = `Blocks v${saved.version} · saved`;
+    } catch (err) {
+      this._saveError = { kind: 'blocks', message: err.message };
+      this._status = 'Save failed';
+      this._statusTone = 'error';
+      this._statusTitle = err.message;
+      this._notify(err.message, true);
+    }
+  }
+
+  _retrySave() {
+    if (this._saveError?.kind === 'blocks') {
+      this._flushBlockSave();
+    } else {
+      this._flushSave();
+    }
+  }
+
+  async _resolveConflictReload() {
+    const docId = this._conflict?.docId || this._doc?.id;
+    this._conflict = null;
+    if (docId) await this._openDoc(docId);
+  }
+
+  async _resolveConflictSaveMine() {
+    if (!this._doc) return;
+    const localDoc = cloneDoc(this._doc);
+    this._saving = true;
+    this._status = 'Saving…';
+    this._statusTone = 'saving';
+    try {
+      const { document: latest } = await studioApi.getDoc(localDoc.id);
+      localDoc.version = latest.version;
+      const { document: saved } = await studioApi.saveDoc(localDoc.id, localDoc, latest.version);
+      this._doc = saved;
+      this._conflict = null;
+      this._saveError = null;
+      this._status = 'Saved';
+      this._statusTone = 'saved';
+      this._statusTitle = `v${saved.version} · saved`;
+      const { documents } = await studioApi.listDocs();
+      this._docs = documents || [];
+      this._emitDocsCount();
+      this._notify(`Saved your copy (v${saved.version})`);
+    } catch (err) {
+      if (err.status === 409) {
+        this._conflict = { docId: localDoc.id };
+        this._status = 'Conflict';
+        this._statusTone = 'conflict';
+        this._notify('File changed again on disk — try Save my copy once more.', true);
+      } else {
+        this._saveError = { kind: 'doc', message: err.message };
+        this._status = 'Save failed';
+        this._statusTone = 'error';
+        this._statusTitle = err.message;
         this._notify(err.message, true);
       }
-    }, 250);
+    } finally {
+      this._saving = false;
+    }
   }
 
   _doUndo() {
@@ -1079,23 +1341,156 @@ export class FactoryDesignStudio extends LitElement {
     if (!clean) return;
     try {
       const { document: doc } = await studioApi.createDoc('', clean, starter);
-      this._newDialogOpen = false;
-      this._newDocName = '';
+      this._closeModal(() => {
+        this._newDialogOpen = false;
+        this._newDocName = '';
+      });
       const { documents } = await studioApi.listDocs();
       this._docs = documents || [];
       this._emitDocsCount();
       this._doc = doc;
+      this._requestedDocId = doc.id;
+      this._conflict = null;
+      this._saveError = null;
       this._undo = [];
       this._redo = [];
       this._syncUndoCounts();
       this._pageId = doc.pages?.[0]?.id || '';
       this._selectedFrameId = doc.pages?.[0]?.frames?.[0]?.id || '';
       this._selectedNodeId = '';
-      this._status = `v${doc.version} · created`;
+      this._status = 'Saved';
+      this._statusTone = 'saved';
+      this._statusTitle = `v${doc.version} · created`;
+      this._emitDocSelected(doc.id);
       this._syncContext();
     } catch (err) {
       this._notify(err.message, true);
     }
+  }
+
+  _openRenameDoc() {
+    if (!this._doc) return;
+    this._openModal(() => {
+      this._renameDocModal = { name: this._doc.name || '' };
+    }, { selectText: true });
+  }
+
+  async _submitRenameDoc() {
+    const nextName = (this._renameDocModal?.name || '').trim();
+    this._closeModal(() => { this._renameDocModal = null; });
+    if (!this._doc || !nextName || nextName === this._doc.name) return;
+    const docId = this._doc.id;
+    this._docs = (this._docs || []).map(d => (d.id === docId ? { ...d, name: nextName } : d));
+    this._mutate(d => { d.name = nextName; });
+    clearTimeout(this._saveTimer);
+    await this._flushSave();
+  }
+
+  _openRenamePage(pageId) {
+    const page = findPage(this._doc, pageId);
+    if (!page) return;
+    this._openModal(() => {
+      this._renamePageModal = { pageId: page.id, name: page.name || '' };
+    }, { selectText: true });
+  }
+
+  _submitRenamePage() {
+    const modal = this._renamePageModal;
+    this._closeModal(() => { this._renamePageModal = null; });
+    const nextName = (modal?.name || '').trim();
+    if (!this._doc || !modal?.pageId || !nextName) return;
+    this._mutate(d => {
+      const p = findPage(d, modal.pageId);
+      if (p) p.name = nextName;
+    });
+  }
+
+  _deletePage(pageId) {
+    if (this._editingComponentId || this._editingBlockId) return;
+    const pages = this._doc?.pages || [];
+    if (pages.length <= 1) return;
+    const idx = pages.findIndex(p => p.id === pageId);
+    if (idx < 0) return;
+    const pageName = pages[idx].name || 'Page';
+    this._mutate(d => {
+      d.pages = d.pages.filter(p => p.id !== pageId);
+    });
+    const remaining = this._doc?.pages || [];
+    const nextPage = remaining[Math.min(idx, remaining.length - 1)] || remaining[0];
+    this._pageId = nextPage?.id || '';
+    this._selectedFrameId = nextPage?.frames?.[0]?.id || '';
+    this._selectedNodeId = '';
+    this._showUndoBanner(`Deleted page "${pageName}"`);
+    this._syncContext();
+    this.updateComplete.then(() => requestAnimationFrame(() => this._fitCanvas()));
+  }
+
+  _duplicateFrame(frameId) {
+    if (this._editingComponentId || this._editingBlockId) return;
+    const id = uid('fr');
+    this._mutate(d => {
+      const hit = findFrame(d, frameId);
+      if (!hit) return;
+      const copy = structuredClone(hit.frame);
+      copy.id = id;
+      copy.name = `${hit.frame.name} copy`;
+      copy.x = (hit.frame.x || 0) + (hit.frame.width || 390) + 48;
+      copy.children = (copy.children || []).map(cloneNodeWithFreshIds);
+      hit.page.frames.push(copy);
+    });
+    this._selectedFrameId = id;
+    this._selectedNodeId = '';
+    this._syncContext();
+  }
+
+  _duplicateNode(nodeId) {
+    let newId = '';
+    this._mutateActiveNode(nodeId, hit => {
+      if (!hit.list) return;
+      const copy = cloneNodeWithFreshIds(hit.node);
+      copy.name = `${hit.node.name} copy`;
+      newId = copy.id;
+      hit.list.splice(hit.index + 1, 0, copy);
+    });
+    if (newId) {
+      this._selectedNodeId = newId;
+      this._syncContext();
+    }
+  }
+
+  _nudgeSelectedNode(key, step) {
+    if (!this._selectedNodeId) return false;
+    let targetNode = null;
+    let canNudge = false;
+    if (this._editingBlockId) {
+      const blk = findBlock(this._blockLibrary, this._editingBlockId);
+      const hit = findNodeInBlock(blk, this._selectedNodeId);
+      if (hit?.node?.style?.position === 'absolute') {
+        targetNode = hit.node;
+        canNudge = true;
+      }
+    } else if (this._editingComponentId) {
+      const comp = findComponent(this._doc, this._editingComponentId);
+      const hit = findNodeInComponent(comp, this._selectedNodeId);
+      if (hit?.node?.style?.position === 'absolute') {
+        targetNode = hit.node;
+        canNudge = true;
+      }
+    } else {
+      const hit = findNode(this._doc, this._selectedNodeId);
+      if (hit && (isFrameFreeform(hit.frame) || hit.node.style?.position === 'absolute')) {
+        targetNode = hit.node;
+        canNudge = true;
+      }
+    }
+    if (!canNudge || !targetNode) return false;
+    const dx = key === 'ArrowRight' ? step : key === 'ArrowLeft' ? -step : 0;
+    const dy = key === 'ArrowDown' ? step : key === 'ArrowUp' ? -step : 0;
+    const styles = nudgeNodeStyle(targetNode, dx, dy);
+    this._mutateActiveNode(this._selectedNodeId, hit => {
+      hit.node.style = { ...(hit.node.style || {}), ...styles };
+    }, `nudge:${this._selectedNodeId}`);
+    return true;
   }
 
   _deleteCurrentDoc() {
@@ -1199,7 +1594,7 @@ export class FactoryDesignStudio extends LitElement {
     this._scheduleBlockSave();
   }
 
-  _mutateActiveNode(nodeId, fn) {
+  _mutateActiveNode(nodeId, fn, coalesceKey = '') {
     if (this._editingBlockId) {
       this._mutateBlocks(lib => {
         const block = findBlock(lib, this._editingBlockId);
@@ -1211,7 +1606,7 @@ export class FactoryDesignStudio extends LitElement {
     this._mutate(d => {
       const hit = this._findMutableNode(d, nodeId);
       if (hit) fn(hit);
-    });
+    }, true, coalesceKey);
   }
 
   _enterComponentWorkbench(compId) {
@@ -1253,7 +1648,7 @@ export class FactoryDesignStudio extends LitElement {
   _submitBlockModal() {
     const m = this._blockModal;
     if (!m || !m.name.trim()) return;
-    this._blockModal = null;
+    this._closeModal(() => { this._blockModal = null; });
     let newBlockId = '';
     if (m.mode === 'from-node' && m.nodeId) {
       const hit = findNode(this._doc, m.nodeId);
@@ -1290,7 +1685,7 @@ export class FactoryDesignStudio extends LitElement {
   _submitCompModal() {
     const m = this._compModal;
     if (!m || !m.name.trim()) return;
-    this._compModal = null;
+    this._closeModal(() => { this._compModal = null; });
     let createdId = '';
     if (m.mode === 'from-node' && m.nodeId) {
       this._mutate(d => {
@@ -1396,13 +1791,19 @@ export class FactoryDesignStudio extends LitElement {
 
   async _postComment({ pageId, frameId, nodeId, x, y, body, channelId }) {
     if (!this._doc || !body) return;
+    const pId = pageId || this._pageId;
+    const fId = frameId || this._selectedFrameId;
+    const nId = nodeId || this._selectedNodeId;
+    const coords = (x !== undefined && y !== undefined)
+      ? { x, y }
+      : computeSmartPinCoords(this._doc, pId, fId, nId);
     try {
       const res = await studioApi.addComment(this._doc.id, {
-        page_id: pageId || this._pageId,
-        frame_id: frameId || this._selectedFrameId,
-        node_id: nodeId || this._selectedNodeId,
-        x: x ?? 60,
-        y: y ?? 60,
+        page_id: pId,
+        frame_id: fId,
+        node_id: nId,
+        x: coords.x,
+        y: coords.y,
         body,
         channel_id: channelId || 0,
       });
@@ -1450,6 +1851,10 @@ export class FactoryDesignStudio extends LitElement {
     const canRedo = editingBlock ? this._blockRedoCount > 0 : this._redoCount > 0;
     const mentionHint = this._mentionHint();
     const projectLabel = this.projectName || 'Factory';
+    const activeInsertTool = INSERT_TOOLS.find(t => t.id === this._activeTool) || null;
+    const statusText = this._liveBadge || this._status;
+    const statusTone = this._liveBadge ? 'live' : (this._statusTone || 'saved');
+    const statusTitle = this._liveBadge || this._statusTitle || this._status;
 
     return html`
       <div class="toolbar" @pointerdown=${e => e.stopPropagation()}>
@@ -1460,15 +1865,30 @@ export class FactoryDesignStudio extends LitElement {
               aria-expanded=${this._fileMenuOpen}
               aria-haspopup="menu"
               title="File and Studio menu"
-              @click=${() => { this._fileMenuOpen = !this._fileMenuOpen; this._zoomMenuOpen = false; }}
-            >${icon('menu', 16)}<span>Menu</span>${icon('chevronDown', 14)}</button>
+              @click=${() => {
+                this._fileMenuOpen = !this._fileMenuOpen;
+                this._zoomMenuOpen = false;
+                this._insertMenuOpen = false;
+              }}
+            >${icon('menu', 15)}<span>Menu</span>${icon('chevronDown', 13)}</button>
             ${this._fileMenuOpen ? html`
               <div class="dropdown" role="menu">
                 <div class="menu-label">File</div>
-                <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._newDialogOpen = true; }}>
+                <button type="button" role="menuitem" @click=${() => {
+                  this._fileMenuOpen = false;
+                  this._openModal(() => { this._newDialogOpen = true; });
+                }}>
                   <span class="item-lead">${icon('plus', 15)}New Design…</span>
                 </button>
                 ${this._doc ? html`
+                  <button type="button" role="menuitem" @click=${() => {
+                    this._fileMenuOpen = false;
+                    this._openRenameDoc();
+                  }}>
+                    <span class="item-lead">${icon('edit', 15)}Rename Design…</span>
+                  </button>
+                  <hr>
+                  <div class="menu-label">Frames</div>
                   <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._addFrame({ width: 420, height: 640, label: 'Blank Freeform', freeform: true }); }}>
                     <span class="item-lead">${icon('frame', 15)}Blank Freeform Panel</span>
                   </button>
@@ -1480,18 +1900,49 @@ export class FactoryDesignStudio extends LitElement {
                   </button>
                   <hr>
                   <div class="menu-label">Libraries</div>
-                  <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._compModal = { mode: 'new', nodeId: '', name: '', tag: '', description: '' }; }}>
+                  <button type="button" role="menuitem" @click=${() => {
+                    this._fileMenuOpen = false;
+                    this._openModal(() => { this._compModal = { mode: 'new', nodeId: '', name: '', tag: '', description: '' }; });
+                  }}>
                     <span class="item-lead">${icon('component', 15)}New Lit Component…</span>
                   </button>
-                  <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._blockModal = { mode: 'new', nodeId: '', name: '', group: 'Layout', description: '' }; }}>
+                  <button type="button" role="menuitem" @click=${() => {
+                    this._fileMenuOpen = false;
+                    this._openModal(() => { this._blockModal = { mode: 'new', nodeId: '', name: '', group: 'Layout', description: '' }; });
+                  }}>
                     <span class="item-lead">${icon('block', 15)}New Shared Block…</span>
                   </button>
                   <hr>
+                  <div class="menu-label">View & Export</div>
+                  <button type="button" role="menuitem" @click=${() => {
+                    this._fileMenuOpen = false;
+                    this._exitWorkbench();
+                    const nextMode = this._mode === 'prototype' ? 'design' : 'prototype';
+                    this._mode = nextMode;
+                    if (nextMode === 'prototype') this._inspectorTab = 'prototype';
+                    this._syncContext();
+                  }}>
+                    <span class="item-lead">${icon('link', 15)}${this._mode === 'prototype' ? 'Switch to Design Mode' : 'Switch to Prototype Mode'}</span>
+                  </button>
+                  <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._fitCanvas(); }}>
+                    <span class="item-lead">${icon('frame', 15)}Fit to Screen</span>
+                    <kbd class="tool-kbd">Ctrl+0</kbd>
+                  </button>
+                  <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._zoom = 1; this._panX = 28; this._panY = 24; }}>
+                    <span class="item-lead">${icon('search', 15)}Zoom to 100%</span>
+                  </button>
                   <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._inspectorTab = 'collab'; this._showRight = true; this._mobilePane = 'inspector'; }}>
                     <span class="item-lead">${icon('check', 15)}Run Design Audit</span>
                   </button>
                   <button type="button" role="menuitem" @click=${() => { this._fileMenuOpen = false; this._inspectorTab = 'code'; this._showRight = true; this._mobilePane = 'inspector'; }}>
                     <span class="item-lead">${icon('code', 15)}Export Lit / HTML+CSS</span>
+                  </button>
+                  <button type="button" role="menuitem" @click=${() => {
+                    this._fileMenuOpen = false;
+                    this._openModal(() => { this._helpOpen = true; });
+                  }}>
+                    <span class="item-lead">${icon('help', 15)}Keyboard Shortcuts</span>
+                    <kbd class="tool-kbd">?</kbd>
                   </button>
                   <hr>
                   <button type="button" role="menuitem" class="danger" @click=${() => { this._fileMenuOpen = false; this._deleteCurrentDoc(); }}>
@@ -1510,18 +1961,62 @@ export class FactoryDesignStudio extends LitElement {
               aria-label=${this._showLeft ? 'Hide layers sidebar' : 'Show layers sidebar'}
               title=${this._showLeft ? 'Hide layers sidebar' : 'Show layers sidebar'}
               @click=${() => { this._showLeft = !this._showLeft; }}
-            >${icon('panelLeft', 16)}</button>
+            >${icon('panelLeft', 15)}</button>
             <span class="nav-sep"></span>
             <div class="tool-strip" role="toolbar" aria-label="Drawing tools">
-              ${CANVAS_TOOLS.map(t => html`
+              ${PRIMARY_TOOLS.filter(t => t.id !== 'pin').map(t => html`
                 <button
                   type="button"
                   aria-pressed=${this._activeTool === t.id}
                   aria-label=${t.hint}
                   title=${t.hint}
-                  @click=${() => { this._activeTool = t.id; }}
+                  @click=${() => { this._activeTool = t.id; this._insertMenuOpen = false; }}
                 >${icon(t.iconName, 16)}</button>
               `)}
+              <div class="menu-anchor">
+                <button
+                  type="button"
+                  class="tool-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded=${this._insertMenuOpen}
+                  aria-pressed=${!!activeInsertTool}
+                  aria-label=${activeInsertTool ? `${activeInsertTool.hint} — Insert shapes or controls` : 'Insert shapes or controls'}
+                  title=${activeInsertTool ? `${activeInsertTool.hint} — Shapes & controls (R, O, L, B, I)` : 'Insert shapes & controls (R, O, L, B, I)'}
+                  @click=${() => {
+                    this._insertMenuOpen = !this._insertMenuOpen;
+                    this._fileMenuOpen = false;
+                    this._zoomMenuOpen = false;
+                  }}
+                >${icon(activeInsertTool ? activeInsertTool.iconName : 'rect', 16)}${icon('chevronDown', 12)}</button>
+                ${this._insertMenuOpen ? html`
+                  <div class="dropdown" role="menu" aria-label="Insert tools">
+                    <div class="menu-label">Shapes & Controls</div>
+                    ${INSERT_TOOLS.map(t => html`
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked=${this._activeTool === t.id}
+                        @click=${() => { this._activeTool = t.id; this._insertMenuOpen = false; }}
+                      >
+                        <span class="item-lead">${icon(t.iconName, 15)}${t.label}</span>
+                        <kbd class="tool-kbd">${t.key}</kbd>
+                      </button>
+                    `)}
+                  </div>
+                ` : ''}
+              </div>
+              ${(() => {
+                const pinTool = getCanvasTool('pin');
+                return html`
+                  <button
+                    type="button"
+                    aria-pressed=${this._activeTool === 'pin'}
+                    aria-label=${pinTool.hint}
+                    title=${pinTool.hint}
+                    @click=${() => { this._activeTool = 'pin'; this._insertMenuOpen = false; }}
+                  >${icon(pinTool.iconName, 16)}</button>
+                `;
+              })()}
             </div>
           ` : ''}
         </div>
@@ -1532,7 +2027,14 @@ export class FactoryDesignStudio extends LitElement {
             ${this._docs.map(d => html`<option value=${d.id} ?selected=${this._doc?.id === d.id}>${d.name}</option>`)}
           </select>
           ${this._doc ? html`
-            <div class="seg" role="group" aria-label="Studio mode">
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="New design"
+              title="New design"
+              @click=${() => this._openModal(() => { this._newDialogOpen = true; })}
+            >${icon('plus', 15)}</button>
+            <div class="seg phone-hide" role="group" aria-label="Studio mode">
               <button type="button" aria-pressed=${this._mode === 'design' && !editingComp && !editingBlock} @click=${() => { this._exitWorkbench(); this._mode = 'design'; this._syncContext(); }}>Design</button>
               <button type="button" aria-pressed=${this._mode === 'prototype' && !editingComp && !editingBlock} @click=${() => { this._exitWorkbench(); this._mode = 'prototype'; this._inspectorTab = 'prototype'; this._syncContext(); }}>Prototype</button>
             </div>
@@ -1541,25 +2043,28 @@ export class FactoryDesignStudio extends LitElement {
 
         <div class="nav-right">
           ${this._doc || editingBlock ? html`
-            ${this._liveBadge ? html`<span class="status-pill live" aria-live="polite">${this._liveBadge}</span>` : html`<span class="status-pill" aria-live="polite">${this._status}</span>`}
-            <button type="button" class="icon-btn" aria-label="Undo" title="Undo (Ctrl+Z)" ?disabled=${!canUndo} @click=${this._doUndo}>${icon('undo', 16)}</button>
-            <button type="button" class="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" ?disabled=${!canRedo} @click=${this._doRedo}>${icon('redo', 16)}</button>
+            <button type="button" class="icon-btn" aria-label="Undo" title="Undo (Ctrl+Z)" ?disabled=${!canUndo} @click=${this._doUndo}>${icon('undo', 15)}</button>
+            <button type="button" class="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" ?disabled=${!canRedo} @click=${this._doRedo}>${icon('redo', 15)}</button>
 
-            <div class="menu-anchor">
-              <button type="button" aria-expanded=${this._zoomMenuOpen} aria-haspopup="menu" aria-label="Zoom options" @click=${() => { this._zoomMenuOpen = !this._zoomMenuOpen; this._fileMenuOpen = false; }}>${Math.round(this._zoom * 100)}%${icon('chevronDown', 14)}</button>
+            <div class="menu-anchor phone-hide">
+              <button type="button" aria-expanded=${this._zoomMenuOpen} aria-haspopup="menu" aria-label="Zoom options" @click=${() => {
+                this._zoomMenuOpen = !this._zoomMenuOpen;
+                this._fileMenuOpen = false;
+                this._insertMenuOpen = false;
+              }}>${Math.round(this._zoom * 100)}%${icon('chevronDown', 13)}</button>
               ${this._zoomMenuOpen ? html`
                 <div class="dropdown right" role="menu">
-                  <button type="button" role="menuitem" @click=${() => { this._zoom = Math.min(2.5, +(this._zoom + 0.15).toFixed(2)); }}>Zoom in <span>+</span></button>
-                  <button type="button" role="menuitem" @click=${() => { this._zoom = Math.max(0.25, +(this._zoom - 0.15).toFixed(2)); }}>Zoom out <span>−</span></button>
+                  <button type="button" role="menuitem" @click=${() => { this._zoom = Math.min(2.5, +(this._zoom + 0.15).toFixed(2)); }}>Zoom in <kbd class="tool-kbd">=</kbd></button>
+                  <button type="button" role="menuitem" @click=${() => { this._zoom = Math.max(0.25, +(this._zoom - 0.15).toFixed(2)); }}>Zoom out <kbd class="tool-kbd">−</kbd></button>
                   <button type="button" role="menuitem" @click=${() => { this._zoomMenuOpen = false; this._zoom = 1; this._panX = 28; this._panY = 24; }}>Zoom to 100%</button>
-                  <button type="button" role="menuitem" @click=${() => { this._zoomMenuOpen = false; this._fitCanvas(); }}>Fit to screen</button>
+                  <button type="button" role="menuitem" @click=${() => { this._zoomMenuOpen = false; this._fitCanvas(); }}>Fit to screen <kbd class="tool-kbd">Ctrl+0</kbd></button>
                 </div>
               ` : ''}
             </div>
 
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn phone-hide"
               aria-label="View and copy Lit, HTML, and CSS"
               title="View & copy Lit / HTML+CSS"
               aria-pressed=${this._inspectorTab === 'code'}
@@ -1568,7 +2073,7 @@ export class FactoryDesignStudio extends LitElement {
                 this._showRight = true;
                 this._mobilePane = 'inspector';
               }}
-            >${icon('code', 16)}</button>
+            >${icon('code', 15)}</button>
             <button
               type="button"
               class="icon-btn desktop-only"
@@ -1576,21 +2081,36 @@ export class FactoryDesignStudio extends LitElement {
               aria-label=${this._showRight ? 'Hide inspector sidebar' : 'Show inspector sidebar'}
               title=${this._showRight ? 'Hide inspector sidebar' : 'Show inspector sidebar'}
               @click=${() => { this._showRight = !this._showRight; }}
-            >${icon('panelRight', 16)}</button>
+            >${icon('panelRight', 15)}</button>
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn phone-hide"
               aria-label="Keyboard shortcuts"
               title="Keyboard shortcuts (?)"
               aria-pressed=${this._helpOpen}
-              @click=${() => { this._helpOpen = true; }}
-            >${icon('help', 16)}</button>
-            <button type="button" class="play-btn" @click=${() => { this._previewOpen = true; this._syncContext(); }}>${icon('play', 15)}<span>Present</span></button>
+              @click=${() => this._openModal(() => { this._helpOpen = true; })}
+            >${icon('help', 15)}</button>
+            <button type="button" class="play-btn" @click=${() => { this._previewOpen = true; this._syncContext(); }}>${icon('play', 14)}<span>Present</span></button>
           ` : html`
-            <button type="button" class="primary-btn" @click=${() => { this._newDialogOpen = true; }}>${icon('plus', 15)}New Design</button>
+            <button type="button" class="primary-btn" @click=${() => this._openModal(() => { this._newDialogOpen = true; })}>${icon('plus', 15)}New Design</button>
           `}
         </div>
       </div>
+
+      ${this._conflict ? html`
+        <div class="conflict-banner" role="alert">
+          <span><strong>Design was updated on disk</strong> — your local edits are still here.</span>
+          <div class="conflict-actions">
+            <button type="button" class="conflict-secondary" @click=${this._resolveConflictReload}>Reload latest</button>
+            <button type="button" class="conflict-primary" @click=${this._resolveConflictSaveMine}>Save my copy</button>
+          </div>
+        </div>
+      ` : this._saveError && this._mobilePane !== 'canvas' ? html`
+        <div class="save-error-bar" role="alert">
+          <span>Save failed — ${this._saveError.message}</span>
+          <button type="button" @click=${this._retrySave}>Retry</button>
+        </div>
+      ` : ''}
 
       ${this._doc ? html`
         <div class="mobile-switcher" role="tablist" aria-label="Studio workspace panes">
@@ -1607,7 +2127,7 @@ export class FactoryDesignStudio extends LitElement {
             <p>Sketch responsive screens, wire interactive prototypes, export Lit 3 components or HTML/CSS, and collaborate live with agents over <code>factory design-mcp</code>.</p>
             <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
               <button type="button" class="primary-btn" @click=${() => this._createDoc(`${projectLabel} Starter`, true)}>Create Starter Flow</button>
-              <button type="button" class="secondary-btn" @click=${() => { this._newDialogOpen = true; }}>New Blank Design…</button>
+              <button type="button" class="secondary-btn" @click=${() => this._openModal(() => { this._newDialogOpen = true; })}>New Blank Design…</button>
             </div>
           </div>
         </div>
@@ -1668,22 +2188,30 @@ export class FactoryDesignStudio extends LitElement {
             }
           }}
           @open-new-component=${() => {
-            this._compModal = { mode: 'new', nodeId: '', name: '', tag: '', description: '' };
+            this._openModal(() => {
+              this._compModal = { mode: 'new', nodeId: '', name: '', tag: '', description: '' };
+            });
           }}
           @open-make-component=${e => {
             const hit = findNode(this._doc, e.detail.nodeId);
             const name = hit?.node?.name || 'Custom Component';
-            this._compModal = { mode: 'from-node', nodeId: e.detail.nodeId, name, tag: slugifyTag(name), description: '' };
+            this._openModal(() => {
+              this._compModal = { mode: 'from-node', nodeId: e.detail.nodeId, name, tag: slugifyTag(name), description: '' };
+            }, { selectText: true });
           }}
           @edit-component=${e => this._enterComponentWorkbench(e.detail.componentId)}
           @exit-workbench=${() => this._exitWorkbench()}
           @open-new-block=${() => {
-            this._blockModal = { mode: 'new', nodeId: '', name: '', group: 'Layout', description: '' };
+            this._openModal(() => {
+              this._blockModal = { mode: 'new', nodeId: '', name: '', group: 'Layout', description: '' };
+            });
           }}
           @open-make-block=${e => {
             const hit = findNode(this._doc, e.detail.nodeId);
             const name = hit?.node?.name || 'Custom Block';
-            this._blockModal = { mode: 'from-node', nodeId: e.detail.nodeId, name, group: 'Custom', description: '' };
+            this._openModal(() => {
+              this._blockModal = { mode: 'from-node', nodeId: e.detail.nodeId, name, group: 'Custom', description: '' };
+            }, { selectText: true });
           }}
           @edit-block=${e => this._enterBlockWorkbench(e.detail.blockId)}
           @insert-block=${e => {
@@ -1778,6 +2306,9 @@ export class FactoryDesignStudio extends LitElement {
             }
           }}
           @add-page=${this._addPage}
+          @rename-page=${e => this._openRenamePage(e.detail.pageId)}
+          @delete-page=${e => this._deletePage(e.detail.pageId)}
+          @retry-save=${this._retrySave}
           @add-frame=${e => this._addFrame(e.detail)}
           @select-frame=${e => {
             this._selectedFrameId = e.detail.frameId;
@@ -1811,7 +2342,7 @@ export class FactoryDesignStudio extends LitElement {
           @patch-frame=${e => this._mutate(d => {
             const f = findFrame(d, e.detail.frameId)?.frame;
             if (f) Object.assign(f, e.detail.patch);
-          })}
+          }, true, e.detail.coalesceKey || '')}
           @patch-frame-style=${e => this._mutate(d => {
             const f = findFrame(d, e.detail.frameId)?.frame;
             if (!f) return;
@@ -1819,25 +2350,11 @@ export class FactoryDesignStudio extends LitElement {
             if (!e.detail.value) delete f.style[e.detail.prop];
             else f.style[e.detail.prop] = e.detail.value;
           })}
-          @duplicate-frame=${e => {
-            const id = uid('fr');
-            this._mutate(d => {
-              const hit = findFrame(d, e.detail.frameId);
-              if (!hit) return;
-              const copy = structuredClone(hit.frame);
-              copy.id = id;
-              copy.name = `${hit.frame.name} copy`;
-              copy.x = (hit.frame.x || 0) + (hit.frame.width || 390) + 48;
-              copy.children = (copy.children || []).map(cloneNodeWithFreshIds);
-              hit.page.frames.push(copy);
-            });
-            this._selectedFrameId = id;
-            this._selectedNodeId = '';
-          }}
+          @duplicate-frame=${e => this._duplicateFrame(e.detail.frameId)}
           @delete-frame=${e => this._deleteFrame(e.detail.frameId)}
           @patch-node=${e => this._mutateActiveNode(e.detail.nodeId, hit => {
             Object.assign(hit.node, e.detail.patch);
-          })}
+          }, e.detail.coalesceKey || '')}
           @update-node-text=${e => this._mutateActiveNode(e.detail.nodeId, hit => {
             hit.node.text = e.detail.text;
           })}
@@ -1865,17 +2382,7 @@ export class FactoryDesignStudio extends LitElement {
             const [item] = hit.list.splice(hit.index, 1);
             hit.list.splice(nextIdx, 0, item);
           })}
-          @duplicate-node=${e => {
-            let newId = '';
-            this._mutateActiveNode(e.detail.nodeId, hit => {
-              if (!hit.list) return;
-              const copy = cloneNodeWithFreshIds(hit.node);
-              copy.name = `${hit.node.name} copy`;
-              newId = copy.id;
-              hit.list.splice(hit.index + 1, 0, copy);
-            });
-            if (newId) this._selectedNodeId = newId;
-          }}
+          @duplicate-node=${e => this._duplicateNode(e.detail.nodeId)}
           @delete-node=${e => this._deleteNode(e.detail.nodeId)}
           @set-interaction=${e => this._mutate(d => {
             const n = findNode(d, e.detail.nodeId)?.node;
@@ -1969,9 +2476,11 @@ export class FactoryDesignStudio extends LitElement {
           })}
           @drop-pin=${e => {
             this._activeTool = 'select';
-            this._pendingPin = e.detail;
-            this._pendingPinBody = '';
-            this._pendingPinChannel = this.channels?.[0]?.id || 0;
+            this._openModal(() => {
+              this._pendingPin = e.detail;
+              this._pendingPinBody = '';
+              this._pendingPinChannel = this.channels?.[0]?.id || 0;
+            });
           }}
           @select-pin=${e => {
             this._selectedPinId = e.detail.pinId;
@@ -2037,6 +2546,10 @@ export class FactoryDesignStudio extends LitElement {
             .editingComponent=${editingComp}
             .editingBlock=${editingBlock}
             .componentInstanceCount=${compInstances}
+            .statusText=${statusText}
+            .statusTitle=${statusTitle}
+            .statusTone=${statusTone}
+            .canRetrySave=${!!this._saveError}
           ></studio-canvas>
 
           <studio-inspector
@@ -2071,7 +2584,7 @@ export class FactoryDesignStudio extends LitElement {
       ` : ''}
 
       ${this._helpOpen ? html`
-        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._helpOpen = false; }}>
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._helpOpen = false; }); }}>
           <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
             <h3 id="shortcuts-title">${icon('help', 18)}Keyboard Shortcuts</h3>
             <div class="shortcut-list">
@@ -2083,6 +2596,10 @@ export class FactoryDesignStudio extends LitElement {
               `)}
               <div class="shortcut-row"><span>Undo</span><kbd class="shortcut-key">Ctrl / ⌘ + Z</kbd></div>
               <div class="shortcut-row"><span>Redo</span><kbd class="shortcut-key">Ctrl / ⌘ + Shift + Z</kbd></div>
+              <div class="shortcut-row"><span>Duplicate selected</span><kbd class="shortcut-key">Ctrl / ⌘ + D</kbd></div>
+              <div class="shortcut-row"><span>Fit to screen</span><kbd class="shortcut-key">Ctrl / ⌘ + 0</kbd></div>
+              <div class="shortcut-row"><span>Zoom in / out</span><kbd class="shortcut-key">= / −</kbd></div>
+              <div class="shortcut-row"><span>Nudge freeform element (4px / 16px)</span><kbd class="shortcut-key">Arrows / Shift + Arrows</kbd></div>
               <div class="shortcut-row"><span>Delete selected</span><kbd class="shortcut-key">Delete / Backspace</kbd></div>
               <div class="shortcut-row"><span>Edit text inline</span><kbd class="shortcut-key">Double-click</kbd></div>
               <div class="shortcut-row"><span>Bypass snap grid</span><kbd class="shortcut-key">Alt + Drag</kbd></div>
@@ -2090,22 +2607,22 @@ export class FactoryDesignStudio extends LitElement {
               <div class="shortcut-row"><span>Toggle this guide</span><kbd class="shortcut-key">?</kbd></div>
             </div>
             <div class="modal-foot">
-              <button type="button" class="primary-btn" @click=${() => { this._helpOpen = false; }}>Done</button>
+              <button type="button" class="primary-btn" @click=${() => this._closeModal(() => { this._helpOpen = false; })}>Done</button>
             </div>
           </div>
         </div>
       ` : ''}
 
       ${this._confirmModal ? html`
-        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._confirmModal = null; }}>
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._confirmModal = null; }); }}>
           <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
             <h3 id="confirm-title">${icon('trash', 18)}${this._confirmModal.title}</h3>
             <p>${this._confirmModal.message}</p>
             <div class="modal-foot">
-              <button type="button" class="secondary-btn" @click=${() => { this._confirmModal = null; }}>Cancel</button>
+              <button type="button" class="secondary-btn" @click=${() => this._closeModal(() => { this._confirmModal = null; })}>Cancel</button>
               <button type="button" class="danger-btn" @click=${() => {
                 const fn = this._confirmModal?.onConfirm;
-                this._confirmModal = null;
+                this._closeModal(() => { this._confirmModal = null; });
                 fn?.();
               }}>${this._confirmModal.confirmLabel}</button>
             </div>
@@ -2114,7 +2631,7 @@ export class FactoryDesignStudio extends LitElement {
       ` : ''}
 
       ${this._newDialogOpen ? html`
-        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._newDialogOpen = false; }}>
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._newDialogOpen = false; }); }}>
           <form class="modal-card" role="dialog" aria-modal="true" aria-labelledby="new-doc-title" @submit=${e => { e.preventDefault(); this._createDoc(this._newDocName, this._newDocStarter); }}>
             <h3 id="new-doc-title">${icon('plus', 18)}New Lit Design Document</h3>
             <input type="text" required placeholder="e.g. Onboarding Flow" .value=${this._newDocName} @input=${e => { this._newDocName = e.target.value; }}>
@@ -2123,21 +2640,47 @@ export class FactoryDesignStudio extends LitElement {
               Include 2-frame prototype starter flow
             </label>
             <div class="modal-foot">
-              <button type="button" class="secondary-btn" @click=${() => { this._newDialogOpen = false; }}>Cancel</button>
+              <button type="button" class="secondary-btn" @click=${() => this._closeModal(() => { this._newDialogOpen = false; })}>Cancel</button>
               <button type="submit" class="primary-btn">Create</button>
             </div>
           </form>
         </div>
       ` : ''}
 
+      ${this._renameDocModal ? html`
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._renameDocModal = null; }); }}>
+          <form class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rename-doc-title" @submit=${e => { e.preventDefault(); this._submitRenameDoc(); }}>
+            <h3 id="rename-doc-title">${icon('edit', 18)}Rename Design</h3>
+            <input type="text" required aria-label="Design name" placeholder="Design name" .value=${this._renameDocModal.name} @input=${e => { this._renameDocModal = { ...this._renameDocModal, name: e.target.value }; }}>
+            <div class="modal-foot">
+              <button type="button" class="secondary-btn" @click=${() => this._closeModal(() => { this._renameDocModal = null; })}>Cancel</button>
+              <button type="submit" class="primary-btn">Save Name</button>
+            </div>
+          </form>
+        </div>
+      ` : ''}
+
+      ${this._renamePageModal ? html`
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._renamePageModal = null; }); }}>
+          <form class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rename-page-title" @submit=${e => { e.preventDefault(); this._submitRenamePage(); }}>
+            <h3 id="rename-page-title">${icon('edit', 18)}Rename Page</h3>
+            <input type="text" required aria-label="Page name" placeholder="Page name" .value=${this._renamePageModal.name} @input=${e => { this._renamePageModal = { ...this._renamePageModal, name: e.target.value }; }}>
+            <div class="modal-foot">
+              <button type="button" class="secondary-btn" @click=${() => this._closeModal(() => { this._renamePageModal = null; })}>Cancel</button>
+              <button type="submit" class="primary-btn">Save Name</button>
+            </div>
+          </form>
+        </div>
+      ` : ''}
+
       ${this._pendingPin ? html`
-        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._pendingPin = null; }}>
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._pendingPin = null; }); }}>
           <form class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pin-title" @submit=${e => {
             e.preventDefault();
             const p = this._pendingPin;
             const body = this._pendingPinBody.trim();
             const ch = this._pendingPinChannel;
-            this._pendingPin = null;
+            this._closeModal(() => { this._pendingPin = null; });
             this._postComment({ frameId: p.frameId, nodeId: p.nodeId, x: p.x, y: p.y, body, channelId: ch });
           }}>
             <h3 id="pin-title">${icon('pin', 18)}Add Canvas Pin</h3>
@@ -2147,7 +2690,7 @@ export class FactoryDesignStudio extends LitElement {
               ${(this.channels || []).map(c => html`<option value=${c.id}>Also post to #${c.name}</option>`)}
             </select>
             <div class="modal-foot">
-              <button type="button" class="secondary-btn" @click=${() => { this._pendingPin = null; }}>Cancel</button>
+              <button type="button" class="secondary-btn" @click=${() => this._closeModal(() => { this._pendingPin = null; })}>Cancel</button>
               <button type="submit" class="primary-btn">Post Pin</button>
             </div>
           </form>
@@ -2155,7 +2698,7 @@ export class FactoryDesignStudio extends LitElement {
       ` : ''}
 
       ${this._compModal ? html`
-        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._compModal = null; }}>
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._compModal = null; }); }}>
           <form class="modal-card" role="dialog" aria-modal="true" aria-labelledby="comp-title" @submit=${e => { e.preventDefault(); this._submitCompModal(); }}>
             <h3 id="comp-title">${icon('component', 18)}${this._compModal.mode === 'from-node' ? 'Create Lit Component from Selection' : 'New Project Lit Component'}</h3>
             <input type="text" required placeholder="Component name (e.g. Status Summary Card)" .value=${this._compModal.name} @input=${e => {
@@ -2169,7 +2712,7 @@ export class FactoryDesignStudio extends LitElement {
               this._compModal = { ...this._compModal, description: e.target.value };
             }}>
             <div class="modal-foot">
-              <button type="button" class="secondary-btn" @click=${() => { this._compModal = null; }}>Cancel</button>
+              <button type="button" class="secondary-btn" @click=${() => this._closeModal(() => { this._compModal = null; })}>Cancel</button>
               <button type="submit" class="primary-btn">${this._compModal.mode === 'from-node' ? 'Create Component' : 'Create & Design'}</button>
             </div>
           </form>
@@ -2177,7 +2720,7 @@ export class FactoryDesignStudio extends LitElement {
       ` : ''}
 
       ${this._blockModal ? html`
-        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._blockModal = null; }}>
+        <div class="modal-backdrop" @click=${e => { if (e.target === e.currentTarget) this._closeModal(() => { this._blockModal = null; }); }}>
           <form class="modal-card" role="dialog" aria-modal="true" aria-labelledby="block-title" @submit=${e => { e.preventDefault(); this._submitBlockModal(); }}>
             <h3 id="block-title">${icon('block', 18)}${this._blockModal.mode === 'from-node' ? 'Save Selection as Shared Block' : 'New Shared Workspace Block'}</h3>
             <input type="text" required placeholder="Block name (e.g. Alert Banner)" .value=${this._blockModal.name} @input=${e => {
@@ -2190,7 +2733,7 @@ export class FactoryDesignStudio extends LitElement {
               this._blockModal = { ...this._blockModal, description: e.target.value };
             }}>
             <div class="modal-foot">
-              <button type="button" class="secondary-btn" @click=${() => { this._blockModal = null; }}>Cancel</button>
+              <button type="button" class="secondary-btn" @click=${() => this._closeModal(() => { this._blockModal = null; })}>Cancel</button>
               <button type="submit" class="primary-btn">${this._blockModal.mode === 'from-node' ? 'Save Block' : 'Create & Edit'}</button>
             </div>
           </form>

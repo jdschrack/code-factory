@@ -273,7 +273,7 @@
           push({
             tab: 'agents',
             key: `agent:${i}:aliases`,
-            message: `Invalid alias "${al}" — use lowercase letters and digits only`,
+            message: `Invalid alias "${al}": use lowercase letters and digits only`,
             agentIdx: i,
             inAdv: true,
           });
@@ -538,7 +538,7 @@
     const changed = [...C.dirtyTabs].map(t => SUBTAB_LABELS[t]).filter(Boolean);
     const summaryText = C.dirty
       ? (changed.length ? `Unsaved changes in ${changed.join(', ')}` : 'Unsaved changes')
-      : 'Not saved yet — save to write factory.json';
+      : 'Not saved yet. Save to write factory.json';
 
     const errCount = val.errors.length;
     bar.replaceChildren(
@@ -549,7 +549,7 @@
           type: 'button',
           class: 'cfg-err-jump',
           onclick: () => jumpToError(val.errors[0]),
-        }, `${errCount} error${errCount === 1 ? '' : 's'} — jump to first`)),
+        }, `${errCount} error${errCount === 1 ? '' : 's'} · jump to first`)),
       h('div', { class: 'cfg-savebar-actions' },
         h('button', {
           type: 'button',
@@ -882,8 +882,8 @@
 
   function renderDiagnosticError(kind, rawErr) {
     const label = kind === 'models'
-      ? 'Could not query models from this binary — check the path or click Test.'
-      : 'Could not query subagents from this binary — check the path or click Test.';
+      ? 'Could not query models from this binary. Open Advanced CLI options to test the path.'
+      : 'Could not query subagents from this binary. Open Advanced CLI options to test the path.';
     return h('div', { class: 'cfg-diag' },
       h('p', { class: 'caption cfg-diag-msg' }, label),
       h('details', { class: 'cfg-diag-details' },
@@ -985,7 +985,7 @@
             if (a.label && a.label !== a.id) metaParts.push(a.label);
             if (a.source) metaParts.push(a.source);
             if (a.description) metaParts.push(a.description);
-            const title = metaParts.length ? `${a.id} — ${metaParts.join(' · ')}` : a.id;
+            const title = metaParts.length ? `${a.id}: ${metaParts.join(' · ')}` : a.id;
             const text = a.source ? `${a.id} (${a.source})` : a.id;
             if (onSelectAgent) {
               const active = selectedAgent === a.id;
@@ -1353,7 +1353,7 @@
     ...clis.map(c => {
       const s = cliBinaryStatus(c.id, '');
       const badge = s.found === true ? 'Found' : s.found === false ? 'Not found' : 'Custom';
-      return h('option', { value: c.id, selected: sel.cli === c.id }, `${c.label} (${c.id}) — ${badge}`);
+      return h('option', { value: c.id, selected: sel.cli === c.id }, `${c.label} (${c.id}) · ${badge}`);
     }),
     !selectedCLI && sel.cli && h('option', { value: sel.cli, selected: true }, `${sel.cli} (not configured)`));
 
@@ -1418,7 +1418,7 @@
       filterKey: 'agent-' + idx + '-' + sel.cli,
       modelError: disc.modelError,
       agentError: disc.agentError,
-      modelEmptyText: binSt.found === false ? 'Binary not found — check path or click Test.' : 'No live models reported. Enter IDs above.',
+      modelEmptyText: binSt.found === false ? 'Binary not found. Open Advanced CLI options to test the path.' : 'No live models reported. Enter IDs above.',
       agentEmptyText: binSt.found === false ? 'Binary not found.' : 'No CLI subagents reported.',
     });
 
@@ -1477,7 +1477,7 @@
       // Card 1: Agent identity & CLI
       h('section', { class: 'card stack' },
         h('div', { class: 'cfg-editor-head' },
-          h('div', { class: 'row cfg-editor-title' },
+          h('div', { class: 'row cfg-editor-title', 'data-station': String(C.selectedAgentIdx % 6) },
             h('span', { class: 'station-no' }, String(idx + 1).padStart(2, '0')),
             titleHandle,
             statusTag(binSt)),
@@ -1768,7 +1768,7 @@
         filterKey: 'cli-' + cli.id,
         modelError: disc.modelError,
         agentError: disc.agentError,
-        modelEmptyText: st.found === false ? 'Binary not found — set path and click Test.' : 'No live model list reported.',
+        modelEmptyText: st.found === false ? 'Binary not found. Set the path above and click Test.' : 'No live model list reported.',
         agentEmptyText: st.found === false ? 'Binary not found.' : 'No CLI subagents reported.',
         headerActions: disc.detectedModels.length > 0 && h('div', { class: 'row cfg-gap-sm' },
           pinnedSet.size > 0 && h('button', {
@@ -1780,14 +1780,14 @@
 
       return h('article', { class: 'card stack cfg-cli-card' },
         h('div', { class: 'cfg-editor-head' },
-          h('div', { class: 'row cfg-editor-title' },
+          h('div', { class: 'row cfg-editor-title', 'data-station': String(C.selectedAgentIdx % 6) },
             h('strong', { class: 'cfg-cli-name' }, cli.label),
             h('span', { class: 'tag' }, cli.id),
             h('span', { class: 'tag' }, cli.builtin ? 'built-in' : 'custom'),
             statusTag(st)),
           h('div', { class: 'cfg-editor-actions' },
             !cli.builtin && inUseBy.length > 0
-              ? h('span', { class: 'caption cfg-disabled-reason' }, `In use by ${inUseBy.join(', ')} — reassign first`)
+              ? h('span', { class: 'caption cfg-disabled-reason' }, `In use by ${inUseBy.join(', ')} (reassign first)`)
               : (inUseBy.length > 0 && h('span', { class: 'caption' }, 'Used by ' + inUseBy.join(', '))),
             cli.builtin && cli.overridden && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => removeCLIOverride(cli) }, 'Reset default'),
             !cli.builtin && h('button', {

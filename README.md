@@ -8,7 +8,7 @@ The repository is `code-factory` and the command is `factory`. One file, `factor
 
 ## Status
 
-Early. The coordinator, chat, hand-off relay, issue board, event-derived memory, Lit Design Studio (`factory design-mcp`), visual Config UI (with CLI binary discovery and custom CLIs), gates and worktree commands work and are tested.
+Early. The coordinator, chat, hand-off relay, issue board, event-derived memory (`factory memory-mcp`), Lit Design Studio (`factory design-mcp`), visual Config UI (with CLI binary discovery and custom CLIs), gates and worktree commands work and are tested.
 Not built yet: refusing a hand-off until gates pass, opening pull requests and cost per issue.
 
 The [user guide](docs/USER-GUIDE.md) covers setup, configuration and daily use.

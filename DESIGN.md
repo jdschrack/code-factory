@@ -42,20 +42,23 @@ always means work is happening.
 
 ## System
 
-- **Palette (light / dark):** ground `#f1f0ec` / `#0e0f11`, panel `#faf9f6` / `#16181b`,
-  ink `#14161a` / `#ecedee`, muted `#555b63` / `#9aa1a9`, rule `#d3d2cb` / `#2a2d31`,
-  accent safety orange `#f0500f` / `#ff6224`. Orange means live work or the primary action,
-  nothing else.
+- **Palette (light / dark):** warm alabaster ground `#f5f4f0` / `#111216`, recessed sidebar
+  `#efeee9` / `#15171c`, elevated white/charcoal panels `#ffffff` / `#1b1e25`, ink `#18181b` /
+  `#f3f4f6`, muted `#5c5c66` / `#989dab`, soft hairline rules `#e4e2db` / `#282c36`, accent
+  terracotta orange `#d9480f` / `#ff783d` with warm accent tints for active pills and mentions.
 - **Stations:** six hues by roster position, defined in OKLCH with one lightness per theme.
-  A station's number and name always travel with its color.
-- **Type:** Archivo (variable width and weight) for interface and display, wide and heavy for
-  names and titles. Martian Mono for numbers, labels and code. Both are SIL Open Font License.
-- **Shape:** 2px radius everywhere. 1px rules; an ink rule closes each screen header.
-- **Motion:** one ease `cubic-bezier(.2, .8, .2, 1)`, 140ms for color, 320ms for travel. All
-  of it is off under reduced motion.
-- **Interaction, one treatment per role:** buttons and chips fill from the left; navigation
-  and channel rows fill and the label steps right; issue cards step right and their type bar
-  widens; inputs get an orange underline on focus.
+  A station's number and name always travel with its color in soft tinted badges and pills.
+- **Type:** self-hosted **Figtree** (variable 300–900, SIL Open Font License) for all interface
+  copy, headings, navigation, labels, and badges in natural sentence/title case. Crisp system
+  monospace (`ui-monospace`) strictly for code blocks, diffs, terminal output, keys, and tabular
+  numbers.
+- **Shape & depth:** friendly rounded radii (`6px` pills/tags, `8px` controls/inputs, `12px`
+  cards/columns/tables, `16px` dialogs), subtle elevation shadows, and translucent backdrop blur
+  on modal dialogs.
+- **Motion:** one ease `cubic-bezier(.2, .8, .2, 1)`, 150ms for hover/focus/color, 260ms for
+  dialogs and toasts. Stillness when idle; all motion turns off under reduced motion.
+- **Interaction:** tactile hover tint and subtle elevation on cards and buttons, pill-tray
+  segmented controls, soft accent focus rings, and backdrop light-dismiss on dialogs.
 
 ## Layout
 
@@ -71,11 +74,11 @@ desktop                                   phone
                                           +----------------------+
 ```
 
-- **Chat:** channel list, feed with numbered station marks, composer with mention chips.
-- **Board:** ruled columns in backlog order; drag a card to change its status.
+- **Chat:** channel list, feed with numbered station marks and hand-off tags, live cards for working agents, composer with mention chips and a wake preview, and a story rail (issue, changes, relay) on wide screens.
+- **Board:** ruled columns in backlog order with search, priority, bug and epic filters; the done column collapses; drag a card to change its status.
 - **Agents:** one tab per agent: usage bars, state, live log.
 - **Runs:** totals in the header (including uncached tokens) over a sticky-header table with injected memory links. Headings sort; the row under them filters.
-- **Changes:** file tree beside a side-by-side diff.
+- **Changes:** workspace, repository and text filters over a file tree, beside a split or unified diff with viewed marks.
 - **Memory:** searchable table of canonical event-derived memories with scope/kind filters, clickable provenance links back to chat, and reinforce/supersede/quarantine controls.
 - **Design:** built-in Lit Design Studio canvas (`design/studio/*.design.json`) with freeform and auto-layout artboards, reusable Lit components and shared blocks, prototype preview, Lit/HTML/CSS export, accessibility/token audit, collaborative canvas pins, and live MCP sync (`factory design-mcp`).
 - **Config:** visual configuration editor for agents, per-agent role instructions (`agents/<id>.md`), shared team rules (`AGENTS.md`), auto-detected and custom coding-agent CLI binaries, repositories, board columns, and live reload without restarting.

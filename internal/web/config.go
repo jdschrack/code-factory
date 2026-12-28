@@ -17,6 +17,7 @@ func (s *Server) registerConfigRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/config", s.handleSaveConfig)
 	mux.HandleFunc("GET /api/config/binaries", s.handleDetectBinaries)
 	mux.HandleFunc("POST /api/config/probe-binary", s.handleProbeBinary)
+	mux.HandleFunc("POST /api/config/check-repo", s.handleCheckRepo)
 }
 
 func (s *Server) configPayload(ctx context.Context) map[string]any {
@@ -75,6 +76,26 @@ func (s *Server) handleProbeBinary(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, agents.ProbeBinaryWithOptions(ctx, in.Binary, in.ID, in.Protocol, s.root))
+}
+
+func (s *Server) handleCheckRepo(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Slot string `json:"slot"`
+		Path string `json:"path"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Path = strings.TrimSpace(in.Path)
+	if in.Path == "" {
+		writeErr(w, http.StatusBadRequest, "repository path is required")
+		return
+	}
+	statuses := agents.CheckRepos(s.root, []agents.Repo{{
+		Slot: strings.TrimSpace(in.Slot),
+		Path: in.Path,
+	}})
+	writeJSON(w, http.StatusOK, statuses[0])
 }
 
 func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {

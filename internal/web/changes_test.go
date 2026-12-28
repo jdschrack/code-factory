@@ -85,6 +85,12 @@ func TestChangesListAndSideBySideDiff(t *testing.T) {
 	if rust := diff(200, "feat/story/api", "lib.rs"); !strings.Contains(rust, `<span class="nf">new</span>`) {
 		t.Errorf("worktree diff is not highlighted as Rust:\n%s", rust)
 	}
+	unified, _ := f.want(200, "GET", "/api/changes/file?mode=unified&repo="+url.QueryEscape("feat/story/api")+"&path=main.go", "")["html"].(string)
+	for _, want := range []string{`diff-table--unified`, `<td class="dm del">-</td>`, `<td class="dm add">+</td>`, "&lt;new&gt;"} {
+		if !strings.Contains(unified, want) {
+			t.Errorf("unified diff lacks %s\n%s", want, unified)
+		}
+	}
 	diff(404, "factory", "main.go")
 	diff(404, "feat/story/api/..", "lib.rs")
 	diff(404, "../..", "main.go")

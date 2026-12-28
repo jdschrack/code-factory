@@ -491,6 +491,9 @@ func (s *Store) hydrateVersionAt(obj MemoryObject, asOfUnix int64) (MemoryObject
 
 // RecordRuntimeEvent appends a causally linked runtime observation, tool_result, or inter-agent message event.
 func (s *Store) RecordRuntimeEvent(ev MemoryEvent) (int64, error) {
+	if err := CheckSensitiveContent(ev.PayloadJSON); err != nil {
+		return 0, err
+	}
 	if strings.TrimSpace(ev.EventType) == "" {
 		ev.EventType = "observation"
 	}
@@ -1309,6 +1312,14 @@ func (s *Store) RebuildCanonicalFromEvents() (replayedEvents int, activeObjects 
 	}
 	rows.Close()
 
+	// Skip objects that were hard-purged.
+	purged := map[string]bool{}
+	for _, ev := range events {
+		if ev.EventType == "purge" && ev.ObjectID != "" {
+			purged[strings.ToUpper(ev.ObjectID)] = true
+		}
+	}
+
 	var seq int64
 	var grantSeq int64
 	eventToObj := map[int64]string{}
@@ -1316,6 +1327,9 @@ func (s *Store) RebuildCanonicalFromEvents() (replayedEvents int, activeObjects 
 
 	for _, ev := range events {
 		latestID = ev.ID
+		if ev.ObjectID != "" && purged[strings.ToUpper(ev.ObjectID)] {
+			continue
+		}
 		replayedEvents++
 		switch ev.EventType {
 		case "record", "supersede", "compress":
@@ -1373,6 +1387,9 @@ func (s *Store) RebuildCanonicalFromEvents() (replayedEvents int, activeObjects 
 			}
 			if ev.EventType == "compress" && len(p.SourceIDs) > 0 {
 				for _, srcID := range p.SourceIDs {
+					if purged[strings.ToUpper(srcID)] {
+						continue
+					}
 					_, _ = tx.Exec(`UPDATE memory_objects SET status = 'archived', updated_at = ?, updated_unix = ?, valid_to_unix = ? WHERE id = ?`, ev.CreatedAt, ev.CreatedUnix, ev.CreatedUnix, srcID)
 					_, _ = tx.Exec(`UPDATE memory_versions SET valid_to_unix = ? WHERE object_id = ? AND valid_to_unix = 0`, ev.CreatedUnix, srcID)
 					_, _ = tx.Exec(`INSERT OR IGNORE INTO memory_relations (from_id, to_id, rel_type, created_at) VALUES (?, ?, 'derived_from', ?)`, objID, srcID, ev.CreatedAt)

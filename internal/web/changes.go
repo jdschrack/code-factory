@@ -141,14 +141,14 @@ func (s *Server) handleChangeFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "no changed file with that path")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"html": renderDiff(r.Context(), dir, base, files[i])})
+	writeJSON(w, http.StatusOK, map[string]string{"html": renderDiff(r.Context(), dir, base, files[i], r.URL.Query().Get("mode"))})
 }
 
 func diffNote(text string) string {
 	return `<p class="muted diff-note">` + html.EscapeString(text) + `</p>`
 }
 
-func renderDiff(ctx context.Context, dir, base string, f changedFile) string {
+func renderDiff(ctx context.Context, dir, base string, f changedFile, mode string) string {
 	if f.Binary {
 		return diffNote("Binary file.")
 	}
@@ -177,7 +177,54 @@ func renderDiff(ctx context.Context, dir, base string, f changedFile) string {
 	if strings.Contains(current, "\x00") || strings.HasPrefix(patch, "Binary files") || strings.Contains(patch, "\nBinary files") {
 		return diffNote("Binary file.")
 	}
+	if mode == "unified" {
+		return unifiedDiff(patch, highlightLines(f.Path, before), highlightLines(f.Path, current))
+	}
 	return sideBySide(patch, highlightLines(f.Path, before), highlightLines(f.Path, current))
+}
+
+func unifiedDiff(patch string, oldLines, newLines []string) string {
+	var b strings.Builder
+	b.WriteString(`<table class="diff-table diff-table--unified chroma"><colgroup><col class="dn"><col class="dn"><col class="dm"><col></colgroup><tbody>`)
+	lineAt := func(lines []string, n int) string {
+		if n > 0 && n <= len(lines) {
+			return lines[n-1]
+		}
+		return ""
+	}
+	start := func(field string) int {
+		n, _ := strconv.Atoi(strings.SplitN(field[1:], ",", 2)[0])
+		return n
+	}
+	oldN, newN, hunks := 0, 0, 0
+	for _, line := range strings.Split(patch, "\n") {
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			oldN, newN = start(fields[1]), start(fields[2])
+			hunks++
+			fmt.Fprintf(&b, `<tr class="hunk"><td colspan="4">%s</td></tr>`, html.EscapeString(line))
+		case hunks == 0:
+		case strings.HasPrefix(line, "-"):
+			fmt.Fprintf(&b, `<tr class="del"><td class="dn del">%d</td><td class="dn del"></td><td class="dm del">-</td><td class="del">%s</td></tr>`, oldN, lineAt(oldLines, oldN))
+			oldN++
+		case strings.HasPrefix(line, "+"):
+			fmt.Fprintf(&b, `<tr class="add"><td class="dn add"></td><td class="dn add">%d</td><td class="dm add">+</td><td class="add">%s</td></tr>`, newN, lineAt(newLines, newN))
+			newN++
+		case strings.HasPrefix(line, " "):
+			fmt.Fprintf(&b, `<tr><td class="dn">%d</td><td class="dn">%d</td><td class="dm"> </td><td>%s</td></tr>`, oldN, newN, lineAt(newLines, newN))
+			oldN++
+			newN++
+		}
+	}
+	if hunks == 0 {
+		return diffNote("No text changes (the file mode or an empty file changed).")
+	}
+	b.WriteString("</tbody></table>")
+	return b.String()
 }
 
 func sideBySide(patch string, oldLines, newLines []string) string {

@@ -25,21 +25,26 @@ export class StudioLayers extends LitElement {
 
   static styles = css`
     :host {
-      --_bg: var(--panel, #faf9f6);
-      --_ground: var(--ground, #f1f0ec);
-      --_sunken: var(--sunken, #e6e5df);
-      --_ink: var(--ink, #14161a);
-      --_muted: var(--muted, #555b63);
-      --_rule: var(--rule, #d3d2cb);
-      --_rule-strong: var(--rule-strong, #8f8e88);
-      --_accent: var(--accent, #f0500f);
-      --_on-accent: var(--on-accent, #14161a);
-      --_info: var(--info, #2456c9);
-      --_info-tint: var(--info-tint, #dde6f8);
-      --_bad: var(--bad, #b3261e);
-      --_bad-tint: var(--bad-tint, #f6dcd8);
+      --_bg: var(--panel, #ffffff);
+      --_ground: var(--ground, #f5f4f0);
+      --_sunken: var(--sunken, #eeede7);
+      --_ink: var(--ink, #18181b);
+      --_muted: var(--muted, #5c5c66);
+      --_rule: var(--rule, #e4e2db);
+      --_rule-strong: var(--rule-strong, #cfccc2);
+      --_accent: var(--accent, #d9480f);
+      --_accent-soft: var(--accent-soft, #fff1e8);
+      --_accent-text: var(--accent-text, #b83a08);
+      --_on-accent: var(--on-accent, #ffffff);
+      --_info: var(--info, #2255c4);
+      --_info-tint: var(--info-tint, #e8effd);
+      --_bad: var(--bad, #c92a2a);
+      --_bad-tint: var(--bad-tint, #fdeaea);
       --_mono: var(--mono, ui-monospace, "SF Mono", Menlo, monospace);
-      --_radius: var(--radius, 2px);
+      --_sans: var(--sans, "Figtree", system-ui, sans-serif);
+      --_radius: var(--radius, 8px);
+      --_radius-sm: var(--radius-sm, 6px);
+      --_shadow-xs: var(--shadow-xs, 0 1px 2px rgb(24 24 27 / 0.05));
       display: flex;
       flex-direction: column;
       height: 100%;
@@ -47,6 +52,7 @@ export class StudioLayers extends LitElement {
       background: var(--_bg);
       border-right: 1px solid var(--_rule);
       color: var(--_ink);
+      font-family: var(--_sans);
       font-size: 0.8125rem;
     }
     button, input { font: inherit; color: inherit; }
@@ -60,20 +66,21 @@ export class StudioLayers extends LitElement {
       overflow-x: auto;
       scrollbar-width: none;
       border-bottom: 1px solid var(--_rule);
+      background: var(--_sunken);
       padding: 4px;
-      gap: 4px;
+      gap: 3px;
     }
     .subtabs::-webkit-scrollbar { display: none; }
     .subtabs button {
       flex: 1 0 auto;
       border: 0;
       background: transparent;
-      min-height: 36px;
+      min-height: 32px;
       padding: 4px 8px;
-      border-radius: var(--_radius);
+      border-radius: var(--_radius-sm);
       cursor: pointer;
       font-weight: 600;
-      font-size: 0.75rem;
+      font-size: 0.78rem;
       color: var(--_muted);
       display: inline-flex;
       align-items: center;
@@ -82,12 +89,12 @@ export class StudioLayers extends LitElement {
       white-space: nowrap;
     }
     .subtabs button:hover {
-      background: var(--_sunken);
       color: var(--_ink);
     }
     .subtabs button[aria-selected="true"] {
-      background: var(--_ink);
-      color: var(--_ground);
+      background: var(--_bg);
+      color: var(--_ink);
+      box-shadow: var(--_shadow-xs);
     }
     .search-wrap {
       display: flex;
@@ -113,12 +120,10 @@ export class StudioLayers extends LitElement {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 8px 10px 4px;
-      font-family: var(--_mono);
-      font-size: 0.6875rem;
+      padding: 10px 10px 4px;
+      font-family: var(--_sans);
+      font-size: 0.75rem;
       font-weight: 600;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
       color: var(--_muted);
     }
     .mini-btn {
@@ -147,11 +152,30 @@ export class StudioLayers extends LitElement {
     .mini-btn--primary {
       background: var(--_accent);
       color: var(--_on-accent);
-      border-color: var(--_ink);
+      border-color: transparent;
     }
     .mini-btn--primary:hover:not(:disabled) {
       background: var(--_ink);
       color: var(--_ground);
+    }
+    .mini-btn--tint {
+      background: var(--_accent-soft);
+      color: var(--_accent-text);
+      border-color: color-mix(in oklch, var(--_accent) 36%, transparent);
+    }
+    .mini-btn--tint:hover:not(:disabled) {
+      background: var(--_accent);
+      color: var(--_on-accent);
+      border-color: transparent;
+    }
+    .tab-helper {
+      margin: 0;
+      padding: 6px 10px 8px;
+      font-size: 0.75rem;
+      line-height: 1.4;
+      color: var(--_muted);
+      border-bottom: 1px solid var(--_rule);
+      background: var(--_ground);
     }
     .pages {
       display: flex;
@@ -160,25 +184,48 @@ export class StudioLayers extends LitElement {
       padding: 4px 10px 8px;
       border-bottom: 1px solid var(--_rule);
     }
-    .page-pill {
+    .page-chip {
       display: inline-flex;
       align-items: center;
-      min-height: 32px;
       border: 1px solid var(--_rule-strong);
       background: var(--_bg);
       color: var(--_ink);
       border-radius: var(--_radius);
+      overflow: hidden;
+    }
+    .page-chip[data-active="true"] {
+      background: var(--_accent-soft);
+      color: var(--_accent-text);
+      border-color: color-mix(in oklch, var(--_accent) 40%, transparent);
+    }
+    .page-pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 30px;
+      border: 0;
+      background: transparent;
+      color: inherit;
       padding: 4px 10px;
       font-size: 0.75rem;
       font-weight: 600;
       cursor: pointer;
     }
-    .page-pill:hover { background: var(--_sunken); }
-    .page-pill[aria-current="page"] {
-      background: var(--_ink);
-      color: var(--_ground);
-      border-color: var(--_ink);
+    .page-chip[data-active="false"] .page-pill:hover { background: var(--_sunken); }
+    .page-act {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 26px;
+      min-height: 30px;
+      border: 0;
+      border-left: 1px solid color-mix(in oklch, var(--_accent) 22%, transparent);
+      background: transparent;
+      color: var(--_accent-text);
+      padding: 0 5px;
+      cursor: pointer;
     }
+    .page-act:hover { background: color-mix(in oklch, var(--_accent) 16%, transparent); }
+    .page-act.danger:hover { background: var(--_bad-tint); color: var(--_bad); }
     .scroll {
       flex: 1;
       min-height: 0;
@@ -216,9 +263,9 @@ export class StudioLayers extends LitElement {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 0.6875rem;
+      font-size: 0.625rem;
       font-family: var(--_mono);
-      padding: 1px 5px;
+      padding: 1px 4px;
       border-radius: var(--_radius);
       background: var(--_sunken);
       color: var(--_muted);
@@ -248,7 +295,7 @@ export class StudioLayers extends LitElement {
     }
     .tree-item:hover .row-actions,
     .tree-item:focus-within .row-actions,
-    .tree-item:has(.tree-row[data-selected="true"]) .row-actions {
+    .tree-item[data-selected="true"] .row-actions {
       display: flex;
     }
     .icon-btn {
@@ -320,10 +367,10 @@ export class StudioLayers extends LitElement {
     .empty { padding: 12px; color: var(--_muted); font-size: 0.8125rem; line-height: 1.45; }
     .empty p { margin: 0 0 8px; }
     @media (max-width: 63.99em) {
-      .subtabs button, .search-wrap input, .mini-btn, .page-pill, .tree-row, .icon-btn {
+      .subtabs button, .search-wrap input, .mini-btn, .page-pill, .page-act, .tree-row, .icon-btn {
         min-height: 44px;
       }
-      .icon-btn { min-width: 44px; }
+      .icon-btn, .page-act { min-width: 44px; }
       .row-actions { display: flex; }
     }
   `;
@@ -381,9 +428,10 @@ export class StudioLayers extends LitElement {
   _renderNode(node, frameId, depth) {
     if (!this._nodeMatches(node)) return '';
     const selected = this.selectedNodeId === node.id;
+    const actionTabIndex = selected ? '0' : '-1';
     const isComp = node.kind === 'lit-component' || !!node.attrs?.['data-component-id'];
     return html`
-      <div class="tree-item" style="padding-left:${depth * 10}px">
+      <div class="tree-item" data-selected=${selected ? 'true' : 'false'} style="padding-left:${depth * 10}px">
         <button
           type="button"
           class="tree-row"
@@ -410,10 +458,10 @@ export class StudioLayers extends LitElement {
           ${node.interaction ? html`<span class="link-pill" title="Prototype link" aria-label="Prototype link">${icon('arrowRight', 14)}</span>` : ''}
         </button>
         <div class="row-actions">
-          <button type="button" class="icon-btn" title="Move up" aria-label="Move ${node.name || node.kind} up" @click=${() => this._emit('reorder-node', { nodeId: node.id, delta: -1 })}>${icon('up', 14)}</button>
-          <button type="button" class="icon-btn" title="Move down" aria-label="Move ${node.name || node.kind} down" @click=${() => this._emit('reorder-node', { nodeId: node.id, delta: 1 })}>${icon('down', 14)}</button>
-          <button type="button" class="icon-btn" title="Duplicate" aria-label="Duplicate ${node.name || node.kind}" @click=${() => this._emit('duplicate-node', { nodeId: node.id })}>${icon('duplicate', 14)}</button>
-          <button type="button" class="icon-btn danger" title="Delete" aria-label="Delete ${node.name || node.kind}" @click=${() => this._emit('delete-node', { nodeId: node.id })}>${icon('close', 14)}</button>
+          <button type="button" class="icon-btn" tabindex=${actionTabIndex} title="Move up" aria-label="Move ${node.name || node.kind} up" @click=${() => this._emit('reorder-node', { nodeId: node.id, delta: -1 })}>${icon('up', 14)}</button>
+          <button type="button" class="icon-btn" tabindex=${actionTabIndex} title="Move down" aria-label="Move ${node.name || node.kind} down" @click=${() => this._emit('reorder-node', { nodeId: node.id, delta: 1 })}>${icon('down', 14)}</button>
+          <button type="button" class="icon-btn" tabindex=${actionTabIndex} title="Duplicate" aria-label="Duplicate ${node.name || node.kind}" @click=${() => this._emit('duplicate-node', { nodeId: node.id })}>${icon('duplicate', 14)}</button>
+          <button type="button" class="icon-btn danger" tabindex=${actionTabIndex} title="Delete" aria-label="Delete ${node.name || node.kind}" @click=${() => this._emit('delete-node', { nodeId: node.id })}>${icon('close', 14)}</button>
         </div>
       </div>
       ${(node.children || []).map(c => this._renderNode(c, frameId, depth + 1))}
@@ -424,9 +472,10 @@ export class StudioLayers extends LitElement {
     const srcDoc = this.realDoc || this.doc;
     const comps = (srcDoc?.components || []).filter(c => this._matchesFilter(c.name, c.tag, c.description));
     return html`
+      <p class="tab-helper">Synced Lit components — editing updates all instances in this design.</p>
       <div class="section-head">
         <span>Project Components (${comps.length})</span>
-        <button type="button" class="mini-btn mini-btn--primary" @click=${() => this._emit('open-new-component')}>${icon('plus', 14)} New</button>
+        <button type="button" class="mini-btn mini-btn--tint" @click=${() => this._emit('open-new-component')}>${icon('plus', 14)} New</button>
       </div>
       <div class="scroll" role="tabpanel" aria-labelledby="sidebar-tab-components">
         ${!comps.length ? html`
@@ -439,12 +488,13 @@ export class StudioLayers extends LitElement {
             ${comps.map(c => {
               const propCount = Object.keys(c.props || {}).length;
               const instCount = countComponentInstances(srcDoc, c);
+              const isEditing = this.editingComponentId === c.id;
               return html`
                 <div
                   class="comp-card"
                   draggable="true"
-                  data-editing=${this.editingComponentId === c.id ? 'true' : 'false'}
-                  title="Drag onto any frame to place an instance, or click Edit Design"
+                  data-editing=${isEditing ? 'true' : 'false'}
+                  title="Drag onto any frame to place an instance, or click Edit"
                   @dragstart=${e => {
                     e.dataTransfer.effectAllowed = 'copy';
                     e.dataTransfer.setData(MIME_COMPONENT, c.id);
@@ -462,10 +512,10 @@ export class StudioLayers extends LitElement {
                     <span>${instCount} on screens</span>
                   </div>
                   <div class="comp-actions">
-                    <button type="button" class="mini-btn mini-btn--primary" @click=${() => this._emit('edit-component', { componentId: c.id })}>
-                      ${this.editingComponentId === c.id ? 'Editing…' : 'Edit Design'}
+                    <button type="button" class="mini-btn mini-btn--tint" ?disabled=${!!this.editingComponentId} @click=${() => this._emit('insert-component', { componentId: c.id })}>+ Use</button>
+                    <button type="button" class="mini-btn" @click=${() => this._emit('edit-component', { componentId: c.id })}>
+                      ${isEditing ? 'Editing…' : 'Edit'}
                     </button>
-                    <button type="button" class="mini-btn" ?disabled=${!!this.editingComponentId} @click=${() => this._emit('insert-component', { componentId: c.id })}>+ Use</button>
                   </div>
                 </div>
               `;
@@ -486,9 +536,10 @@ export class StudioLayers extends LitElement {
     }
     const inWorkbench = !!this.editingComponentId || !!this.editingBlockId;
     return html`
+      <p class="tab-helper">Reusable starter blocks — drag or insert a copy onto any frame.</p>
       <div class="section-head">
         <span>Shared Blocks (${blocks.length})</span>
-        <button type="button" class="mini-btn mini-btn--primary" @click=${() => this._emit('open-new-block')}>${icon('plus', 14)} New</button>
+        <button type="button" class="mini-btn mini-btn--tint" @click=${() => this._emit('open-new-block')}>${icon('plus', 14)} New</button>
       </div>
       <div class="scroll" role="tabpanel" aria-labelledby="sidebar-tab-blocks">
         ${!blocks.length ? html`
@@ -497,30 +548,33 @@ export class StudioLayers extends LitElement {
           <div class="palette-group">
             <div class="section-head"><span>${groupName}</span></div>
             <div class="comp-list">
-              ${items.map(b => html`
-                <div
-                  class="comp-card"
-                  draggable="true"
-                  data-editing=${this.editingBlockId === b.id ? 'true' : 'false'}
-                  title="Drag onto any frame to use, or click Edit Design to customize this shared block"
-                  @dragstart=${e => {
-                    e.dataTransfer.effectAllowed = 'copy';
-                    e.dataTransfer.setData(MIME_BLOCK, b.id);
-                  }}
-                >
-                  <div class="comp-head">
-                    <span class="comp-title">${icon('block', 16)}<span>${b.name}</span></span>
-                    <button type="button" class="icon-btn danger" title="Delete block" aria-label="Delete block ${b.name}" @click=${() => this._emit('delete-block', { blockId: b.id })}>${icon('close', 16)}</button>
+              ${items.map(b => {
+                const isEditing = this.editingBlockId === b.id;
+                return html`
+                  <div
+                    class="comp-card"
+                    draggable="true"
+                    data-editing=${isEditing ? 'true' : 'false'}
+                    title="Drag onto any frame to insert a copy, or click Edit to customize this shared block"
+                    @dragstart=${e => {
+                      e.dataTransfer.effectAllowed = 'copy';
+                      e.dataTransfer.setData(MIME_BLOCK, b.id);
+                    }}
+                  >
+                    <div class="comp-head">
+                      <span class="comp-title">${icon('block', 16)}<span>${b.name}</span></span>
+                      <button type="button" class="icon-btn danger" title="Delete block" aria-label="Delete block ${b.name}" @click=${() => this._emit('delete-block', { blockId: b.id })}>${icon('close', 16)}</button>
+                    </div>
+                    ${b.description ? html`<p class="comp-desc">${b.description}</p>` : ''}
+                    <div class="comp-actions">
+                      <button type="button" class="mini-btn mini-btn--tint" ?disabled=${inWorkbench} @click=${() => this._emit('insert-block', { blockId: b.id })}>+ Use</button>
+                      <button type="button" class="mini-btn" @click=${() => this._emit('edit-block', { blockId: b.id })}>
+                        ${isEditing ? 'Editing…' : 'Edit'}
+                      </button>
+                    </div>
                   </div>
-                  ${b.description ? html`<p class="comp-desc">${b.description}</p>` : ''}
-                  <div class="comp-actions">
-                    <button type="button" class="mini-btn mini-btn--primary" @click=${() => this._emit('edit-block', { blockId: b.id })}>
-                      ${this.editingBlockId === b.id ? 'Editing…' : 'Edit Design'}
-                    </button>
-                    <button type="button" class="mini-btn" ?disabled=${inWorkbench} @click=${() => this._emit('insert-block', { blockId: b.id })}>+ Use</button>
-                  </div>
-                </div>
-              `)}
+                `;
+              })}
             </div>
           </div>
         `)}
@@ -579,14 +633,38 @@ export class StudioLayers extends LitElement {
             <button type="button" class="mini-btn" @click=${() => this._emit('add-page')}>${icon('plus', 14)} Page</button>
           </div>
           <div class="pages">
-            ${(this.doc?.pages || []).map(p => html`
-              <button
-                type="button"
-                class="page-pill"
-                aria-current=${page?.id === p.id ? 'page' : 'false'}
-                @click=${() => this._emit('select-page', { pageId: p.id })}
-              >${p.name}</button>
-            `)}
+            ${(this.doc?.pages || []).map(p => {
+              const active = page?.id === p.id;
+              const pageCount = (this.doc?.pages || []).length;
+              return html`
+                <div class="page-chip" data-active=${active ? 'true' : 'false'}>
+                  <button
+                    type="button"
+                    class="page-pill"
+                    aria-current=${active ? 'page' : 'false'}
+                    @click=${() => this._emit('select-page', { pageId: p.id })}
+                  >${p.name}</button>
+                  ${active ? html`
+                    <button
+                      type="button"
+                      class="page-act"
+                      title="Rename page"
+                      aria-label="Rename page ${p.name}"
+                      @click=${() => this._emit('rename-page', { pageId: p.id })}
+                    >${icon('edit', 13)}</button>
+                    ${pageCount > 1 ? html`
+                      <button
+                        type="button"
+                        class="page-act danger"
+                        title="Delete page"
+                        aria-label="Delete page ${p.name}"
+                        @click=${() => this._emit('delete-page', { pageId: p.id })}
+                      >${icon('close', 13)}</button>
+                    ` : ''}
+                  ` : ''}
+                </div>
+              `;
+            })}
           </div>
         ` : html`
           <div class="section-head">
@@ -600,27 +678,31 @@ export class StudioLayers extends LitElement {
         </div>
         <div class="scroll" role="tabpanel" aria-labelledby="sidebar-tab-layers">
           ${!visibleFrames.length ? html`<p class="empty">${this._filter ? 'No matching frames or layers.' : 'No frames on this page yet. Press F or click Frame.'}</p>` : ''}
-          ${visibleFrames.map(f => html`
-            <div class="tree-item">
-              <button
-                type="button"
-                class="tree-row"
-                data-selected=${this.selectedFrameId === f.id && !this.selectedNodeId ? 'true' : 'false'}
-                @click=${() => this._emit('select-frame', { frameId: f.id })}
-              >
-                <span class="kind-badge">${Math.round(f.width)}</span>
-                <span class="label">${f.name}</span>
-                <span class="kind-badge">${f.theme}</span>
-              </button>
-              ${!inWorkbench ? html`
-                <div class="row-actions">
-                  <button type="button" class="icon-btn" title="Duplicate frame" aria-label="Duplicate frame ${f.name}" @click=${() => this._emit('duplicate-frame', { frameId: f.id })}>${icon('duplicate', 14)}</button>
-                  <button type="button" class="icon-btn danger" title="Delete frame" aria-label="Delete frame ${f.name}" @click=${() => this._emit('delete-frame', { frameId: f.id })}>${icon('close', 14)}</button>
-                </div>
-              ` : ''}
-            </div>
-            ${(f.children || []).map(n => this._renderNode(n, f.id, 1))}
-          `)}
+          ${visibleFrames.map(f => {
+            const frameSelected = this.selectedFrameId === f.id && !this.selectedNodeId;
+            const frameActionTabIndex = frameSelected ? '0' : '-1';
+            return html`
+              <div class="tree-item" data-selected=${frameSelected ? 'true' : 'false'}>
+                <button
+                  type="button"
+                  class="tree-row"
+                  data-selected=${frameSelected ? 'true' : 'false'}
+                  @click=${() => this._emit('select-frame', { frameId: f.id })}
+                >
+                  <span class="kind-badge">${Math.round(f.width)}</span>
+                  <span class="label">${f.name}</span>
+                  <span class="kind-badge">${f.theme}</span>
+                </button>
+                ${!inWorkbench ? html`
+                  <div class="row-actions">
+                    <button type="button" class="icon-btn" tabindex=${frameActionTabIndex} title="Duplicate frame" aria-label="Duplicate frame ${f.name}" @click=${() => this._emit('duplicate-frame', { frameId: f.id })}>${icon('duplicate', 14)}</button>
+                    <button type="button" class="icon-btn danger" tabindex=${frameActionTabIndex} title="Delete frame" aria-label="Delete frame ${f.name}" @click=${() => this._emit('delete-frame', { frameId: f.id })}>${icon('close', 14)}</button>
+                  </div>
+                ` : ''}
+              </div>
+              ${(f.children || []).map(n => this._renderNode(n, f.id, 1))}
+            `;
+          })}
         </div>
       ` : ''}
     `;

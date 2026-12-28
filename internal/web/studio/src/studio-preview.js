@@ -16,16 +16,16 @@ export class StudioPreview extends LitElement {
 
   static styles = css`
     :host {
-      --_bg: var(--panel, #faf9f6);
-      --_sunken: var(--sunken, #e6e5df);
-      --_ink: var(--ink, #14161a);
-      --_muted: var(--muted, #555b63);
-      --_rule: var(--rule, #d3d2cb);
-      --_rule-strong: var(--rule-strong, #8f8e88);
-      --_accent: var(--accent, #f0500f);
-      --_on-accent: var(--on-accent, #14161a);
-      --_scrim: var(--scrim, rgb(20 22 26 / 0.55));
-      --_radius: var(--radius, 2px);
+      --_bg: var(--panel, #ffffff);
+      --_sunken: var(--sunken, #eeede7);
+      --_ink: var(--ink, #18181b);
+      --_muted: var(--muted, #5c5c66);
+      --_rule: var(--rule, #e4e2db);
+      --_rule-strong: var(--rule-strong, #cfccc2);
+      --_accent: var(--accent, #d9480f);
+      --_on-accent: var(--on-accent, #ffffff);
+      --_scrim: var(--scrim, rgb(24 24 27 / 0.55));
+      --_radius: var(--radius, 8px);
       position: fixed;
       inset: 0;
       z-index: 60;
@@ -118,20 +118,43 @@ export class StudioPreview extends LitElement {
     this._themeOverride = '';
     this._flash = false;
     this._transition = '';
+    this._previousFocus = null;
     this._onKeyDown = e => {
-      if (e.key === 'Escape') this._close();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this._close();
+      }
     };
+  }
+
+  _deepActiveElement() {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el;
   }
 
   connectedCallback() {
     super.connectedCallback();
-    window.addEventListener('keydown', this._onKeyDown);
+    this._previousFocus = this._deepActiveElement();
+    window.addEventListener('keydown', this._onKeyDown, true);
     this._currentFrameId = this.startFrameId || this.doc?.pages?.[0]?.frames?.[0]?.id || '';
   }
 
+  firstUpdated() {
+    this.renderRoot.querySelector('.preview-close-btn')?.focus();
+  }
+
   disconnectedCallback() {
-    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keydown', this._onKeyDown, true);
     clearTimeout(this._flashTimer);
+    const prev = this._previousFocus;
+    this._previousFocus = null;
+    if (prev && prev.isConnected && typeof prev.focus === 'function') {
+      queueMicrotask(() => prev.focus());
+    }
     super.disconnectedCallback();
   }
 
@@ -215,7 +238,7 @@ export class StudioPreview extends LitElement {
             @click=${() => { this._themeOverride = t; }}
           >${t === '' ? 'Auto' : t === 'hc' ? 'HC' : t[0].toUpperCase() + t.slice(1)}</button>
         `)}
-        <button type="button" class="btn" @click=${this._close}>${icon('close', 16)} Close (Esc)</button>
+        <button type="button" class="btn preview-close-btn" @click=${this._close}>${icon('close', 16)} Close (Esc)</button>
       </div>
       <div class="stage" @click=${e => { if (e.target === e.currentTarget) this._flashHotspots(); }}>
         <div

@@ -13,8 +13,15 @@ const $ = id => document.getElementById(id);
 // The design tokens key on data-theme, so the OS preference is mirrored onto the root element before first paint.
 const prefers = q => matchMedia(`(prefers-${q})`);
 function applyTheme() {
-  document.documentElement.dataset.theme =
-    prefers('contrast: more').matches ? 'hc' : prefers('color-scheme: dark').matches ? 'dark' : 'light';
+  const scheme = localStorage.getItem('factory.theme') || (prefers('color-scheme: dark').matches ? 'dark' : 'light');
+  document.documentElement.dataset.theme = prefers('contrast: more').matches ? 'hc' : scheme;
+  const button = document.getElementById('theme');
+  if (button) button.textContent = scheme === 'dark' ? 'Light theme' : 'Dark theme';
+}
+
+function toggleTheme() {
+  localStorage.setItem('factory.theme', document.getElementById('theme').textContent === 'Dark theme' ? 'dark' : 'light');
+  applyTheme();
 }
 applyTheme();
 for (const q of ['contrast: more', 'color-scheme: dark']) prefers(q).addEventListener('change', applyTheme);
@@ -23,7 +30,10 @@ const S = {
   channels: [], active: 0, lastId: 0, viewed: {}, loading: Promise.resolve(),
   agents: [], models: {}, relay: {}, runs: [], issues: {}, project: '',
   selAgent: '', usage: null, tab: 'chat',
-  changes: [], changeSel: null,
+  changes: [], changeSel: null, changeWs: null, changeSlot: 'all',
+  diffMode: localStorage.getItem('factory.diffMode') === 'unified' ? 'unified' : 'split',
+  boardEpic: '', boardMore: {}, doneHidden: localStorage.getItem('factory.showDone') === '0',
+  seen: new Set(JSON.parse(localStorage.getItem('factory.seen') || '[]')),
   memory: [], memScopes: [], memKinds: ['reuse', 'ruling', 'pitfall', 'decision'],
 };
 
@@ -43,21 +53,35 @@ async function api(method, path, body) {
     method,
     headers: { 'X-Factory-Token': TOKEN, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).catch(() => { throw new Error('Can\u2019t reach the factory. Is it still running?'); });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `The factory couldn\u2019t do that (${res.status} ${res.statusText}).`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
 let toastTimer;
+// Errors stay until dismissed. While a dialog is open they show inside it: everything outside is inert.
 function toast(msg, isError) {
+  if (isError) {
+    const inModal = $('modal').open;
+    $(inModal ? 'modal-error' : 'alert-text').textContent = msg;
+    $(inModal ? 'modal-error' : 'alert').hidden = false;
+    return;
+  }
   const t = $('toast');
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 8000 : 4000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 4000);
 }
-const fail = err => toast(err.message, true);
+const fail = err => {
+  document.querySelectorAll('.loading').forEach(el => { el.textContent = 'Couldn\u2019t load.'; });
+  toast(err.message, true);
+};
 
 // ---- Markdown ----
 
@@ -67,7 +91,7 @@ function wrap(el, box) {
 }
 
 function copyButton(pre) {
-  const btn = h('button', { type: 'button', class: 'btn btn--utility btn--sm' }, 'Copy');
+  const btn = h('button', { type: 'button', class: 'btn btn--quiet btn--sm' }, 'Copy');
   btn.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(pre.textContent);
@@ -88,7 +112,7 @@ function md(html) {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
   }
-  for (const pre of root.querySelectorAll('pre')) wrap(pre, h('div', { class: 'code' }, copyButton(pre)));
+  for (const pre of root.querySelectorAll('pre')) wrap(pre, h('div', { class: 'code' }, h('div', { class: 'code-bar' }, copyButton(pre))));
   for (const t of root.querySelectorAll('table')) wrap(t, h('div', { class: 'table-wrap' }));
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -107,19 +131,31 @@ function openModal(title, body, ...foot) {
   $('modal-title').textContent = title;
   $('modal-body').replaceChildren(body);
   $('modal-foot').replaceChildren(...foot.filter(Boolean));
-  $('modal').showModal();
+  $('modal-error').hidden = true;
+  if (!$('modal').open) $('modal').showModal();
 }
 
-const openHelp = () => openModal('Help', $('help-text').content.cloneNode(true));
+const openHelp = () => {
+  const themeBtn = h('button', {
+    type: 'button',
+    class: 'btn btn--quiet btn--sm',
+    onclick: () => {
+      toggleTheme();
+      themeBtn.textContent = $('theme').textContent;
+    },
+  }, $('theme').textContent);
+  openModal('Help', $('help-text').content.cloneNode(true), themeBtn);
+};
 
 // formDialog asks in the page's own dialog; it closes once submit succeeds and stays open with the error otherwise.
 function formDialog(title, action, submit, ...fields) {
   const form = h('form', { class: 'stack' }, fields,
     h('div', { class: 'modal-foot' },
-      h('button', { type: 'button', class: 'btn btn--utility', onclick: () => $('modal').close() }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => $('modal').close() }, 'Cancel'),
       h('button', { type: 'submit', class: 'btn' }, action)));
   form.addEventListener('submit', async e => {
     e.preventDefault();
+    $('modal-error').hidden = true;
     try {
       await submit();
       $('modal').close();
@@ -130,7 +166,7 @@ function formDialog(title, action, submit, ...fields) {
   openModal(title, form);
 }
 
-// ---- Routing: the URL hash is "#<tab>", "#chat/<channel>" or "#agents/<agent>", so a refresh or a bookmark lands on the same screen ----
+// ---- Routing: the URL hash is "#<tab>", "#chat/<channel>", "#agents/<agent>" or "#config/<section>", so a refresh or a bookmark lands on the same screen ----
 
 const activeChannel = () => S.channels.find(c => c.id === S.active);
 const nearBottom = (el, px) => el.scrollHeight - el.scrollTop - el.clientHeight < px;
@@ -139,16 +175,19 @@ const nearBottom = (el, px) => el.scrollHeight - el.scrollTop - el.clientHeight 
 function hashParts() {
   try {
     const parts = location.hash.slice(1).split('/').map(decodeURIComponent);
-    // Only Chat and Agents take a suffix: "#runs/x" is not a valid address.
-    if (TABS.includes(parts[0]) && parts.length <= (['chat', 'agents'].includes(parts[0]) ? 2 : 1)) return parts;
+    // Only Chat, Agents and Config take a suffix: "#runs/x" is not a valid address.
+    if (TABS.includes(parts[0]) && parts.length <= (['chat', 'agents', 'config'].includes(parts[0]) ? 2 : 1)) return parts;
   } catch { /* a hand-edited bookmark with a broken % escape */ }
   return ['chat', 'general'];
 }
 
 function writeHash() {
   const ch = activeChannel();
+  const cfgSub = window.FactoryConfig?.getSubtab?.() || 'agents';
   const hash = S.tab === 'chat' && ch ? 'chat/' + encodeURIComponent(ch.name)
-    : S.tab === 'agents' ? 'agents/' + S.selAgent : S.tab;
+    : S.tab === 'agents' ? 'agents/' + S.selAgent
+    : S.tab === 'config' ? 'config/' + cfgSub
+    : S.tab;
   if (location.hash.slice(1) !== hash) location.hash = hash;
 }
 
@@ -168,6 +207,10 @@ function route() {
     if (ch && ch.id !== S.active) selectChannel(ch.id);
   }
   if (tab === 'agents' && S.agents.some(a => a.meta.id === name)) S.selAgent = name;
+  if (tab === 'config') {
+    const sub = ['agents', 'clis', 'shared', 'project'].includes(name) ? name : 'agents';
+    window.FactoryConfig?.setSubtab?.(sub, { fromRoute: true });
+  }
   if (tab !== S.tab) switchTab(tab);
   if (tab === 'agents') renderAgents();
 }
@@ -213,6 +256,8 @@ function renderChannels() {
   $('feed-branch').textContent = ch?.branch || '';
   $('feed-branch').hidden = !ch?.branch;
   $('archive').disabled = !ch || ch.name === 'general';
+  renderLive();
+  renderStory();
 }
 
 async function loadChannels() {
@@ -226,16 +271,26 @@ function selectChannel(id) {
   $('input').focus();
 }
 
+// The last teammate an agent mentions is who it handed off to.
+function handoff(m) {
+  const own = String(m.sender).toLowerCase();
+  return [...m.body.replace(/```[\s\S]*?```|`[^`]*`/g, '').matchAll(MENTION)]
+    .map(x => x[1].slice(1).toLowerCase()).filter(id => id !== own && id !== 'all').at(-1);
+}
+
 function renderMessage(m) {
   const i = stationIndex(m.sender);
   const from = i >= 0 ? 'agent' : m.sender === 'SYSTEM' ? 'system' : 'you';
-  return h('article', { class: 'msg', 'data-from': from, 'data-station': station(m.sender) },
+  const next = from === 'agent' && handoff(m);
+  const el = h('article', { class: 'msg', 'data-from': from, 'data-station': station(m.sender) },
     h('span', { class: 'msg-mark', 'aria-hidden': 'true' }, i >= 0 ? stationNo(i) : from === 'you' ? '00' : '!'),
     h('div', { class: 'msg-body' },
       h('div', { class: 'row' },
         h('b', { class: 'who' }, m.sender),
         h('span', { class: 'caption num' }, m.created_at + (m.hop > 0 ? ` · relay ${m.hop}` : ''))),
       md(m.html)));
+  if (next) el.querySelector('.msg-body').append(h('p', { class: 'row msg-handoff' }, h('span', { class: 'tag' }, `Handed off \u2192 @${next}`)));
+  return el;
 }
 
 const mentionChip = meta => h('button', {
@@ -275,7 +330,7 @@ async function doLoadMessages(full) {
   }
   if (full && !fresh.length) {
     feed.append(h('div', { class: 'empty' },
-      h('p', { class: 'empty-title' }, 'Nothing on the line yet.'),
+      h('p', { class: 'empty-title' }, 'No messages yet.'),
       h('p', { class: 'muted' }, 'Pick who starts, then say what you need.'),
       h('div', { class: 'row' }, S.agents.map(a => mentionChip(a.meta)))));
   }
@@ -291,12 +346,55 @@ function updateHint() {
   $('hint').textContent = $('input').value.startsWith('/')
     ? '/new <name> [branch] · /close · /branch <b|none> · /relay on|off [hops] · /stop [agent] · /reset [agent] · /help'
     : '';
+  const text = $('input').value;
+  const ids = text.startsWith('/') ? [] : [...text.replace(/```[\s\S]*?```|`[^`]*`/g, '').matchAll(MENTION)].map(x => x[1].slice(1).toLowerCase());
+  const woken = ids.includes('all') ? S.agents.map(a => a.meta.id) : [...new Set(ids)];
+  $('wake').textContent = woken.length ? 'Will wake ' + woken.map(id => '@' + id).join(', ') : '';
+}
+
+// One card per agent working in the open channel. Cards are rebuilt only when that set changes, so focus survives.
+let liveKey = '';
+function renderLive() {
+  const ch = activeChannel();
+  const running = S.agents.filter(a => a.snapshot.state === 'running' && ch && a.snapshot.channel_name === ch.name);
+  const key = running.map(a => a.meta.id).join();
+  if (key !== liveKey) {
+    liveKey = key;
+    $('live').replaceChildren(...running.map(({ meta }) => h('section', { class: 'live-card', 'data-station': station(meta.id), 'data-agent': meta.id },
+      h('div', { class: 'spread' },
+        h('b', null, `@${meta.id} is working `, h('span', { class: 'caption num' })),
+        h('span', { class: 'row' },
+          h('a', { class: 'btn btn--quiet btn--sm', href: '#agents/' + meta.id }, 'View log'),
+          h('button', { type: 'button', class: 'btn btn--danger btn--sm', 'aria-label': `Stop ${meta.display}`, onclick: () => stop(meta.id).catch(fail) }, 'Stop'))),
+      h('code'))));
+  }
+  for (const { meta, snapshot: s } of running) {
+    const card = $('live').querySelector(`[data-agent="${meta.id}"]`);
+    card.querySelector('.num').textContent = elapsed(s);
+    card.querySelector('code').textContent = s.current_action || 'Working…';
+  }
+}
+
+// The rail beside the feed: the issue this channel's branch or name points at, its changed files and the relay.
+function renderStory() {
+  const ch = activeChannel();
+  if (!ch) return;
+  const issue = (S.issues.issues || []).find(i => (ch.branch && i.branch === ch.branch)
+    || new RegExp(`^${i.key}(?!\\d)`, 'i').test(ch.name));
+  $('story-issue').replaceChildren(issue
+    ? h('button', { type: 'button', class: 'spec', 'data-type': issue.type, onclick: () => openIssue(issue) },
+        h('b', null, issue.title), h('small', null, `${issue.key} \u00b7 ${issue.status}`))
+    : h('p', { class: 'caption' }, 'No issue is linked. Bind a branch, or start the channel name with an issue key.'));
+  const files = (S.changes || []).filter(r => ch.branch && splitRepo(r.repo)[0] === ch.branch).reduce((n, r) => n + r.files.length, 0);
+  $('story-changes').textContent = ch.branch ? `${files} changed file${files === 1 ? '' : 's'} on ${ch.branch}` : 'Open Changes';
+  $('story-relay').textContent = S.relay.enabled ? `On \u00b7 up to ${S.relay.max_hops} hops` : 'Off';
 }
 
 async function send() {
   const input = $('input');
   const body = input.value.trim();
-  if (!body || !S.active) return;
+  if (!body || !S.active || S.sending) return;
+  S.sending = true;
   try {
     const res = await api('POST', `/api/channels/${S.active}/messages`, { body });
     const r = res.command_result;
@@ -317,6 +415,8 @@ async function send() {
     else if (r.reload_messages) loadMessages(true);
   } catch (err) {
     fail(err);
+  } finally {
+    S.sending = false;
   }
 }
 
@@ -355,7 +455,7 @@ function archive() {
   formDialog(`Archive #${ch.name}?`, 'Archive', async () => {
     await api('POST', `/api/channels/${ch.id}/archive`, {});
     await loadChannels();
-    toast(`Closed #${ch.name}`);
+    toast(`Archived #${ch.name}`);
   },
   h('p', null, `History is kept. Creating #${ch.name} again reopens it.`));
 }
@@ -389,6 +489,8 @@ function renderLine() {
   setCount('agents', busy);
   $('cancel-all').disabled = !busy;
   $('relay').textContent = `Relay ${S.relay.enabled ? 'on' : 'off'} · ${S.relay.max_hops} hops`;
+  renderLive();
+  renderStory();
 }
 
 function carry(to) {
@@ -421,7 +523,7 @@ function buildAgentPanels() {
       state: h('dd'), elapsed: h('dd'), channel: h('dd'), session: h('dd'), queue: h('dd'), action: h('dd'),
       error: h('p', { class: 'error' }),
       usage: h('div'),
-      cancel: h('button', { type: 'button', class: 'btn btn--danger', 'aria-label': `Cancel ${meta.display}`, onclick: () => cancel(meta.id) }, 'Cancel'),
+      cancel: h('button', { type: 'button', class: 'btn btn--danger btn--sm agent-stop', 'aria-label': `Stop ${meta.display}`, onclick: () => stop(meta.id).catch(fail) }, 'Stop'),
       log: h('pre', { class: 'log', tabindex: '0', 'aria-label': `${meta.display} live activity` }),
       // No choices means the agent's CLI picks the model.
       model: S.models[meta.id]?.length
@@ -437,12 +539,12 @@ function buildAgentPanels() {
         h('span', { class: 'station-no' }, stationNo(stationIndex(meta.id))),
         h('h2', { class: 'title' }, meta.display),
         h('span', { class: 'tag' }, meta.perm_badge),
-        h('span', { class: 'muted' }, meta.role)),
+        h('span', { class: 'muted' }, meta.role),
+        p.cancel),
       p.usage,
-      p.cancel,
       h('dl', { class: 'kv' },
         kv('Model', h('dd', null, p.model)), kv('State', p.state), kv('Elapsed', p.elapsed), kv('Channel', p.channel),
-        kv('Session', p.session), kv('Queue', p.queue), kv('Doing', p.action)),
+        kv('Session', p.session), kv('Queue', p.queue), h('div', { class: 'kv-wide' }, h('dt', null, 'Doing'), p.action)),
       p.error),
     h('section', { class: 'card activity' }, h('h3', { class: 'card-head' }, 'Live activity'), p.log));
   }));
@@ -606,8 +708,15 @@ function renderRuns() {
       h('td', { class: 'wrap', 'data-label': 'Summary', title: note }, note));
   }));
   if (!rows.length) {
-    $('run-rows').append(h('tr', null, h('td', { colspan: String(RUN_COLS.length), class: 'muted' },
-      S.runs.length ? 'No runs match these filters.' : 'No runs recorded yet.')));
+    $('run-rows').append(h('tr', { class: 'empty-row' }, h('td', { colspan: String(RUN_COLS.length), class: 'runs-empty' },
+      h('div', { class: 'empty' },
+        h('p', { class: 'empty-title' }, S.runs.length ? 'No matching runs.' : 'No runs yet.'),
+        h('p', { class: 'muted' }, S.runs.length
+          ? 'Clear one or more column filters above to see all recorded runs.'
+          : 'Mention an agent in Chat (for example @planner) to start a run; token counts and summaries appear here.'),
+        S.runs.length
+          ? h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: clearRunFilters }, 'Clear filters')
+          : h('a', { class: 'btn btn--sm', href: '#chat' }, 'Open Chat')))));
   }
 }
 
@@ -655,14 +764,13 @@ async function setModel(id, model) {
   }
 }
 
-async function cancel(id) {
-  try {
-    const { canceled } = await api('POST', `/api/agents/${id}/cancel`, {});
-    toast(id === 'all' ? `Canceled ${canceled} active agent(s).` : canceled ? `Canceled @${id}.` : `@${id} is idle.`);
-  } catch (err) {
-    fail(err);
-  }
+async function stop(id) {
+  const { canceled } = await api('POST', `/api/agents/${id}/cancel`, {});
+  toast(id === 'all' ? `Stopped ${canceled} active agent(s).` : canceled ? `Stopped @${id}.` : `@${id} is idle.`);
 }
+
+const stopAll = () => formDialog('Stop all agents?', 'Stop all', () => stop('all'),
+  h('p', null, 'Every running agent is interrupted. Work already written to disk stays.'));
 
 // ---- Board: the built-in issue board, in backlog rank order. ----
 
@@ -676,6 +784,18 @@ function renderBoard() {
   $('board-note').textContent = error ? `Issue board unavailable: ${error}`
     : all.length ? `${space} · ${open} open of ${all.length} · backlog order${matchMedia('(pointer: fine)').matches ? ' · drag a card to move it' : ''}` : '';
   setCount('board', open);
+  const q = $('board-search').value.trim().toLowerCase();
+  if (!(S.boardEpic in epics)) S.boardEpic = '';
+  $('board-epic').replaceChildren(h('option', { value: '' }, 'All epics'),
+    ...Object.entries(epics).map(([key, title]) => h('option', { value: key, selected: key === S.boardEpic }, `${key} \u00b7 ${title}`)));
+  const pressed = id => $(id).getAttribute('aria-pressed') === 'true';
+  const high = pressed('board-high');
+  const bugs = pressed('board-bugs');
+  const filtered = q || high || bugs || S.boardEpic;
+  const matches = i => (!S.boardEpic || i.parent === S.boardEpic) && (!high || ['high', 'urgent'].includes(i.priority))
+    && (!bugs || i.type === 'bug') && (!q || [i.key, i.title, epics[i.parent]].some(v => v?.toLowerCase().includes(q)));
+  const done = columns.at(-1);
+  $('board-done').textContent = `${S.doneHidden ? 'Show' : 'Hide'} ${done || 'done'}`;
   const move = async (key, status) => {
     try {
       await api('PATCH', '/api/issues/' + encodeURIComponent(key), { status });
@@ -696,13 +816,19 @@ function renderBoard() {
     h('small', null, issue.key),
     h('span', { class: 'spec-pri', 'data-pri': issue.priority }, issue.priority)));
   const blank = !error && !all.length;
+  // A redraw must not throw each column back to its top.
+  const scrolled = [...$('board-columns').querySelectorAll('.column')].map(c => c.scrollTop);
   $('board-columns').replaceChildren(
     ...(blank ? [h('div', { class: 'empty' },
       h('p', { class: 'empty-title' }, 'The backlog is empty.'),
       h('p', { class: 'muted' }, 'Write the first issue and hand it to the team.'),
       h('button', { type: 'button', class: 'btn', onclick: newIssueDialog }, 'New issue'))] : []),
     ...columns.map(col => {
-      const mine = all.filter(i => i.status === col);
+      const mine = all.filter(i => i.status === col && matches(i));
+      // The first and last columns grow without bound, so they show a page at a time.
+      const page = col === columns[0] ? 15 : col === done ? 20 : Infinity;
+      const limit = page + (S.boardMore[col] || 0);
+      const hidden = col === done && S.doneHidden;
       return h('div', {
         class: 'column',
         ondragover: e => { e.preventDefault(); e.currentTarget.dataset.over = ''; },
@@ -715,8 +841,13 @@ function renderBoard() {
         },
       },
       h('h3', { class: 'card-head' }, col, h('span', { class: 'count' }, String(mine.length))),
-      mine.length ? mine.map(card) : h('p', { class: 'muted column-empty' }, 'Empty'));
+      hidden ? null : mine.length ? mine.slice(0, limit).map(card) : h('p', { class: 'muted column-empty' }, filtered ? 'No matches' : 'Empty'),
+      !hidden && mine.length > limit && h('button', {
+        type: 'button', class: 'btn btn--quiet btn--sm',
+        onclick: () => { S.boardMore[col] = (S.boardMore[col] || 0) + page; renderBoard(); },
+      }, `Load more (${limit} of ${mine.length} shown)`));
     }));
+  $('board-columns').querySelectorAll('.column').forEach((c, n) => { c.scrollTop = scrolled[n] || 0; });
 }
 
 // A link is stored once, on the issue it starts from; name it from this issue's side.
@@ -759,7 +890,7 @@ function showIssue(d) {
       ev.preventDefault();
       if (text.value.trim()) save('POST', path + '/comments', { text: text.value });
     },
-  }, text, h('button', { type: 'submit', class: 'btn btn--sm' }, 'Save comment'));
+  }, text, h('button', { type: 'submit', class: 'btn btn--quiet btn--sm' }, 'Save comment'));
 
   const main = h('div', { class: 'issue-main' },
     section('Description', h('div', { class: 'issue-desc', tabindex: 0 }, md(d.html))),
@@ -826,6 +957,7 @@ async function loadBoard() {
     if (JSON.stringify(issues) === JSON.stringify(S.issues)) return;
     S.issues = issues;
     renderBoard();
+    renderStory();
   } catch (err) {
     fail(err);
   }
@@ -863,7 +995,7 @@ const changeLink = (repo, f) => h('a', {
     loadDiff().catch(fail);
   },
 },
-h('span', { class: 'name' }, f.path.slice(f.path.lastIndexOf('/') + 1)),
+h('span', { class: 'name' }, S.seen.has(seenKey(repo, f)) && h('span', { title: 'Viewed' }, '\u2713 '), f.path.slice(f.path.lastIndexOf('/') + 1)),
 h('span', { class: 'caption num' }, f.untracked ? 'new' : f.binary ? 'binary'
   : [h('span', { class: 'add' }, `+${f.added}`), ' ', h('span', { class: 'del' }, `\u2212${f.removed}`)]));
 
@@ -873,32 +1005,119 @@ function changeTree(repo, files, folder = '') {
   const folders = grouped(files.filter(f => nameEnd(f) >= 0), f => f.path.slice(folder.length, nameEnd(f)))
     .sort(([a], [b]) => a.localeCompare(b));
   return [
-    ...folders.map(([name, inside]) =>
-      changeGroup(`dir:${repo}:${folder}${name}/`, name, inside.length, changeTree(repo, inside, `${folder}${name}/`))),
+    ...folders.map(([name, inside]) => {
+      let path = `${folder}${name}/`;
+      for (;;) {
+        const rest = inside[0].path.slice(path.length);
+        const next = rest.slice(0, rest.indexOf('/') + 1);
+        if (!next || !inside.every(f => f.path.startsWith(path + next))) break;
+        path += next;
+      }
+      return changeGroup(`dir:${repo}:${path}`, path.slice(folder.length, -1), inside.length, changeTree(repo, inside, path));
+    }),
     ...files.filter(f => nameEnd(f) < 0).map(f => changeLink(repo, f)),
   ];
 }
 
+// A file counts as viewed until its line counts change.
+const seenKey = (repo, f) => `${repo}::${f.path}::${f.added}/${f.removed}`;
+
+// What the workspace, repository and text filters leave.
+function visibleRepos() {
+  const q = $('change-search').value.trim().toLowerCase();
+  return S.changes
+    .filter(r => (!S.changeWs || splitRepo(r.repo)[0] === S.changeWs) && (S.changeSlot === 'all' || splitRepo(r.repo)[1] === S.changeSlot))
+    .map(r => ({ repo: r.repo, files: r.files.filter(f => `${r.repo}/${f.path}`.toLowerCase().includes(q)) }))
+    .filter(r => r.files.length);
+}
+
+const selectedFile = () => S.changes.find(r => r.repo === S.changeSel?.repo)?.files.find(f => f.path === S.changeSel.path);
+
 function renderChangeFiles() {
-  $('change-files').replaceChildren(...grouped(S.changes, r => splitRepo(r.repo)[0]).map(([worktree, repos]) =>
+  const worktrees = [...new Set(S.changes.map(r => splitRepo(r.repo)[0]))];
+  // The open channel's branch is the first choice; '' means every workspace.
+  if (S.changeWs === null || (S.changeWs && !worktrees.includes(S.changeWs))) {
+    const branch = activeChannel()?.branch;
+    S.changeWs = worktrees.includes(branch) ? branch : worktrees[0] ?? null;
+  }
+  const issueFor = branch => (S.issues.issues || []).find(i => i.branch === branch)?.key;
+  $('change-ws').replaceChildren(
+    ...worktrees.map(w => h('option', { value: w, selected: w === S.changeWs }, issueFor(w) ? `${issueFor(w)} \u00b7 ${w}` : w)),
+    h('option', { value: '', selected: !S.changeWs }, 'All workspaces'));
+
+  const inWs = S.changes.filter(r => !S.changeWs || splitRepo(r.repo)[0] === S.changeWs);
+  const slots = [...new Set(inWs.map(r => splitRepo(r.repo)[1]))].sort();
+  if (!slots.includes(S.changeSlot)) S.changeSlot = 'all';
+  $('change-slots').replaceChildren(...(slots.length > 1 ? ['all', ...slots] : []).map(slot => h('button', {
+    type: 'button', class: 'btn btn--quiet btn--sm', 'aria-pressed': String(slot === S.changeSlot),
+    onclick: () => { S.changeSlot = slot; refreshChanges(); },
+  }, slot === 'all' ? 'All' : slot)));
+
+  const shown = visibleRepos();
+  const files = shown.flatMap(r => r.files.map(f => ({ repo: r.repo, ...f })));
+  if (!files.some(f => sameFile(f, S.changeSel))) S.changeSel = files[0] ? { repo: files[0].repo, path: files[0].path } : null;
+  const sum = key => files.reduce((n, f) => n + (f[key] || 0), 0);
+  $('change-totals').textContent = files.length
+    ? `+${sum('added')} \u2212${sum('removed')} \u00b7 ${files.filter(f => S.seen.has(seenKey(f.repo, f))).length} of ${files.length} viewed` : '';
+
+  $('change-files').replaceChildren(...grouped(shown, r => splitRepo(r.repo)[0]).map(([worktree, repos]) =>
     changeGroup(`worktree:${worktree}`, worktree, repos.reduce((n, r) => n + r.files.length, 0), repos.map(({ repo, files }) =>
       changeGroup(`repo:${repo}`, splitRepo(repo)[1], files.length, changeTree(repo, files))))));
+}
+
+function refreshChanges() {
+  renderChangeFiles();
+  loadDiff().catch(fail);
+}
+
+function stepChange(delta) {
+  const links = [...$('change-files').querySelectorAll('a')];
+  links[links.findIndex(a => a.hasAttribute('aria-current')) + delta]?.click();
+}
+
+function toggleViewed() {
+  const f = selectedFile();
+  if (!f) return;
+  const key = seenKey(S.changeSel.repo, f);
+  if (!S.seen.delete(key)) S.seen.add(key);
+  // shortcut: oldest marks fall off after 500, which is far more than one review.
+  localStorage.setItem('factory.seen', JSON.stringify([...S.seen].slice(-500)));
+  refreshChanges();
+}
+
+function setDiffMode(mode) {
+  S.diffMode = mode;
+  localStorage.setItem('factory.diffMode', mode);
+  loadDiff().catch(fail);
 }
 
 // The diff is the server's own markup: source text is HTML-escaped there before the highlight spans are added.
 let diffShown;
 async function loadDiff() {
   const sel = S.changeSel;
-  $('diff-title').textContent = sel ? `${repoLabel(sel.repo)} \u00b7 ${sel.path}` : 'No changes';
+  const file = selectedFile();
+  const links = [...$('change-files').querySelectorAll('a')];
+  const at = links.findIndex(a => a.hasAttribute('aria-current'));
+  $('diff-prev').disabled = at <= 0;
+  $('diff-next').disabled = at < 0 || at >= links.length - 1;
+  $('diff-copy').disabled = $('diff-viewed').disabled = !file;
+  const seen = !!file && S.seen.has(seenKey(sel.repo, file));
+  $('diff-viewed').setAttribute('aria-pressed', String(seen));
+  $('diff-viewed').textContent = seen ? 'Viewed \u2713' : 'Mark viewed';
+  for (const b of $('diff-mode').children) b.setAttribute('aria-pressed', String(b.dataset.mode === S.diffMode));
+  $('diff-title').textContent = sel ? `${repoLabel(sel.repo)} \u00b7 ${sel.path}` : 'Working tree';
   if (!sel) {
     diffShown = null;
     $('diff').replaceChildren(h('div', { class: 'empty' },
-      h('p', { class: 'empty-title' }, 'Level with main.'),
-      h('p', { class: 'muted' }, 'No worktree differs from main. Run ', h('code', null, 'factory up <branch>'), ' to create one; edits appear here as agents make them.')));
+      h('p', { class: 'empty-title' }, 'No changes.'),
+      S.changes.some(r => r.files.length)
+        ? h('p', { class: 'muted' }, 'No changed file matches the filter.')
+        : h('p', { class: 'muted' }, 'No worktree differs from main. Run ', h('code', null, 'factory up <branch>'), ' to create one; edits appear here as agents make them.')));
     return;
   }
-  const { html } = await api('GET', `/api/changes/file?repo=${encodeURIComponent(sel.repo)}&path=${encodeURIComponent(sel.path)}`);
-  if (sel !== S.changeSel || html === diffShown) return;
+  const mode = S.diffMode;
+  const { html } = await api('GET', `/api/changes/file?repo=${encodeURIComponent(sel.repo)}&path=${encodeURIComponent(sel.path)}&mode=${mode}`);
+  if (sel !== S.changeSel || mode !== S.diffMode || html === diffShown) return;
   diffShown = html;
   const top = $('diff').scrollTop;
   $('diff').innerHTML = html;
@@ -910,17 +1129,17 @@ async function loadChanges() {
   // An unchanged list is left alone, so keyboard focus and hover survive the refresh.
   const unchanged = JSON.stringify(repos) === JSON.stringify(S.changes);
   S.changes = repos;
-  const all = repos.flatMap(r => r.files.map(f => ({ repo: r.repo, path: f.path })));
-  S.changeSel = all.find(f => sameFile(f, S.changeSel)) ? S.changeSel : all[0] || null;
-  setCount('changes', all.length);
-  if (!unchanged) renderChangeFiles();
-  await loadDiff();
+  setCount('changes', repos.reduce((n, r) => n + r.files.length, 0));
+  if (!unchanged || !$('change-ws').options.length) renderChangeFiles();
+  renderStory();
+  if (S.tab === 'changes') await loadDiff();
 }
 
 // Agents emit an event per output line; while the tab is open, look for new edits at most every two seconds.
 let changesTimer = null;
 function queueChanges() {
-  if (S.tab !== 'changes') return;
+  // Chat needs the file count too, but only while its rail is on screen.
+  if (S.tab !== 'changes' && !(S.tab === 'chat' && matchMedia('(min-width: 74em)').matches)) return;
   changesTimer ??= setTimeout(() => {
     changesTimer = null;
     loadChanges().catch(() => {});
@@ -972,8 +1191,11 @@ function renderMemory() {
   const tbody = $('memory-rows');
   if (!tbody) return;
   if (!S.memory.length) {
-    tbody.replaceChildren(h('tr', null, h('td', { colspan: '7', class: 'muted' },
-      'No memories recorded yet. Agents record reusable helpers, rulings, pitfalls and decisions with `factory memory record`, or add one with New memory.')));
+    tbody.replaceChildren(h('tr', { class: 'empty-row' }, h('td', { colspan: '7', class: 'runs-empty' },
+      h('div', { class: 'empty' },
+        h('p', { class: 'empty-title' }, 'No memories yet.'),
+        h('p', { class: 'muted' }, 'Agents record reusable helpers, rulings, pitfalls and decisions with `factory memory record`, or add one directly.'),
+        h('button', { type: 'button', class: 'btn btn--sm', onclick: newMemoryDialog }, 'New memory')))));
     return;
   }
   tbody.replaceChildren(...S.memory.map(m => {
@@ -993,6 +1215,14 @@ function renderMemory() {
       h('td', { class: 'wrap', 'data-label': 'Summary', title: m.summary }, m.summary),
       h('td', { class: 'chan', 'data-label': 'Source' }, src));
   }));
+}
+
+function purgeMemory(id) {
+  formDialog(`Purge ${id}?`, 'Purge', async () => {
+    await api('POST', `/api/memory/${encodeURIComponent(id)}/purge`, { reason: 'purged from web console' });
+    loadMemory();
+    toast(`${id} purged.`);
+  }, h('p', null, 'This deletes the memory and redacts it from the event log. It cannot be undone.'));
 }
 
 async function openMemory(id) {
@@ -1068,6 +1298,7 @@ function showMemory(d) {
     m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => shareMemoryDialog(m) }, 'Share'),
     m.status === 'active' && h('button', { type: 'button', class: 'btn btn--quiet btn--sm', onclick: () => act('archive') }, 'Archive'),
     m.status === 'active' && h('button', { type: 'button', class: 'btn btn--danger btn--sm', onclick: () => act('quarantine') }, 'Quarantine'),
+    m.status === 'quarantined' && h('button', { type: 'button', class: 'btn btn--danger btn--sm', onclick: () => purgeMemory(m.id) }, 'Purge'),
     m.status !== 'active' && m.status !== 'superseded' && h('button', { type: 'button', class: 'btn btn--sm', onclick: () => act('activate') }, 'Restore'),
     p.channel_name && h('button', {
       type: 'button', class: 'btn btn--sm',
@@ -1152,17 +1383,30 @@ async function rebuildMemory() {
 
 // ---- Tabs, live events, boot ----
 
+const setTitle = () => { document.title = `${S.tab[0].toUpperCase() + S.tab.slice(1)} · ${S.project} factory`; };
+
 function switchTab(tab) {
   S.tab = tab;
+  setTitle();
   for (const name of TABS) {
-    if (name === tab) $('tabbtn-' + name).setAttribute('aria-current', 'page');
-    else $('tabbtn-' + name).removeAttribute('aria-current');
+    const btn = $('tabbtn-' + name);
+    if (name === tab) {
+      btn.setAttribute('aria-current', 'page');
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else {
+      btn.removeAttribute('aria-current');
+    }
     $('tab-' + name).hidden = name !== tab;
   }
   if (tab === 'chat') $('input').focus();
   if (tab === 'board') loadBoard();
   if (tab === 'agents' && !S.usage) loadUsage();
-  if (tab === 'changes') loadChanges().catch(fail);
+  if (tab === 'changes') {
+    // Until a workspace is picked by hand, follow the open channel's branch.
+    if (!S.changeWsPicked) S.changeWs = null;
+    renderChangeFiles();
+    loadChanges().catch(fail);
+  }
   if (tab === 'memory') loadMemory();
   if (tab === 'design') $('design-studio')?.refreshFromServer?.(false);
   if (tab === 'config') window.FactoryConfig?.load?.(false);
@@ -1223,7 +1467,7 @@ async function reloadBootstrap() {
   S.project = b.project;
   $('wordmark').textContent = S.project;
   $('wordmark').parentElement.style.setProperty('--chars', S.project.length);
-  document.title = `${S.project} factory`;
+  setTitle();
   // Rebuild roster-dependent chrome cleanly so added/removed/reordered agents take effect immediately.
   lineKey = '';
   for (const k of Object.keys(panels)) delete panels[k];
@@ -1253,10 +1497,17 @@ async function boot() {
     }
     const step = { j: 1, k: -1 }[e.key];
     if (step && S.tab === 'changes' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('input, textarea, select, dialog')) {
-      const links = [...$('change-files').querySelectorAll('a')];
-      links[links.findIndex(a => a.hasAttribute('aria-current')) + step]?.click();
+      stepChange(step);
     }
   });
+  $('change-ws').addEventListener('change', e => { S.changeWsPicked = true; S.changeWs = e.target.value; refreshChanges(); });
+  $('change-search').addEventListener('input', refreshChanges);
+  $('diff-prev').addEventListener('click', () => stepChange(-1));
+  $('diff-next').addEventListener('click', () => stepChange(1));
+  $('diff-viewed').addEventListener('click', toggleViewed);
+  for (const b of $('diff-mode').children) b.addEventListener('click', () => setDiffMode(b.dataset.mode));
+  $('diff-copy').addEventListener('click', () => navigator.clipboard.writeText(S.changeSel.path)
+    .then(() => toast('Path copied.'), () => toast('Copy failed.', true)));
   // Agent tabs are one tab stop; the arrow keys move between them.
   $('agent-tabs').addEventListener('keydown', e => {
     const step = { ArrowLeft: -1, ArrowRight: 1, ' ': 0 }[e.key]; // Space activates a tab; a link alone only takes Enter
@@ -1282,11 +1533,36 @@ async function boot() {
   $('edit-branch').addEventListener('click', editBranch);
   $('archive').addEventListener('click', archive);
   $('help').addEventListener('click', openHelp);
+  $('theme').addEventListener('click', toggleTheme);
+  applyTheme();
+  $('alert-close').addEventListener('click', () => { $('alert').hidden = true; });
   $('modal-close').addEventListener('click', () => $('modal').close());
+  // Fallback for browsers without <dialog closedby="any"> light-dismiss support.
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    $('modal').addEventListener('click', e => {
+      if (e.target !== $('modal')) return;
+      const r = $('modal').getBoundingClientRect();
+      if (r.top <= e.clientY && e.clientY <= r.bottom && r.left <= e.clientX && e.clientX <= r.right) return;
+      $('modal').close();
+    });
+  }
   $('reload-board').addEventListener('click', loadBoard);
+  $('board-search').addEventListener('input', renderBoard);
+  for (const id of ['board-high', 'board-bugs']) {
+    $(id).addEventListener('click', e => {
+      e.currentTarget.setAttribute('aria-pressed', String(e.currentTarget.getAttribute('aria-pressed') !== 'true'));
+      renderBoard();
+    });
+  }
+  $('board-epic').addEventListener('change', e => { S.boardEpic = e.target.value; renderBoard(); });
+  $('board-done').addEventListener('click', () => {
+    S.doneHidden = !S.doneHidden;
+    localStorage.setItem('factory.showDone', S.doneHidden ? '0' : '1');
+    renderBoard();
+  });
   $('new-issue').addEventListener('click', newIssueDialog);
   $('reload-changes').addEventListener('click', () => loadChanges().catch(fail));
-  $('cancel-all').addEventListener('click', () => cancel('all'));
+  $('cancel-all').addEventListener('click', stopAll);
   $('refresh-usage').addEventListener('click', loadUsage);
   $('clear-run-filters').addEventListener('click', clearRunFilters);
   $('mem-search').addEventListener('input', loadMemory);
@@ -1300,15 +1576,15 @@ async function boot() {
     studio.addEventListener('studio-toast', e => toast(e.detail.message, e.detail.error));
     studio.addEventListener('studio-docs-changed', e => setCount('design', e.detail.count || 0));
   }
-  window.FactoryConfig?.setup?.({ api, h, $, toast, fail, setCount, reloadBootstrap });
-  window.FactoryTerminal?.setup?.({ api, h, $, toast, fail, setCount, token: TOKEN });
+  window.FactoryConfig?.setup?.({ api, h, $, toast, fail, formDialog, setCount, reloadBootstrap, go, writeHash, stop });
+  window.FactoryTerminal?.setup?.({ api, h, $, toast, fail, formDialog, setCount, token: TOKEN });
 
   try {
     const b = await api('GET', '/api/bootstrap');
     S.project = b.project;
     $('wordmark').textContent = S.project;
     $('wordmark').parentElement.style.setProperty('--chars', S.project.length);
-    document.title = `${S.project} factory`;
+    setTitle();
     setChannels(b.channels || [], true);
     setAgents(b);
     if (studio) {
@@ -1318,6 +1594,7 @@ async function boot() {
     }
     route();
     loadBoard();
+    loadChanges().catch(fail);
     loadMemory();
     window.FactoryConfig?.load?.(true);
     window.FactoryTerminal?.init?.();
@@ -1334,6 +1611,7 @@ async function boot() {
   }, 2000);
   setInterval(() => {
     for (const { meta, snapshot } of S.agents) if (panels[meta.id]) panels[meta.id].elapsed.textContent = elapsed(snapshot);
+    renderLive();
   }, 1000);
   $('input').focus();
 }

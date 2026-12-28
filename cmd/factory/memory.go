@@ -25,6 +25,7 @@ factory memory decay [--days 30]
 factory memory lifecycle <MEM-ID> <reinforce|archive|quarantine|activate> [--reason <text>]
 factory memory share <MEM-ID|scope> --grantee <agent:id|*> [--permission <read|write|supersede>] [--reason <text>]
 factory memory revoke <GR-ID> [--reason <text>]
+factory memory purge <MEM-ID> [--reason <text>]
 factory memory grants [target_id] [--json]
 factory memory state [--channel <name>] [--issue <key>] [--goal <text>] [--stage <text>] [--add-finding <text>] [--clear-findings] [--add-decision <text>] [--json]
 factory memory status [--json]
@@ -463,6 +464,19 @@ func runMemory(args []string, defaultDB string, out io.Writer) error {
 			}
 			fmt.Fprintf(out, "%-6s %-7s %-12s %-14s %-9s %-8s by %s\n", g.ID, g.TargetType, g.TargetID, g.Grantee, g.Permission, state, g.GrantedBy)
 		}
+		return nil
+
+	case "purge":
+		if os.Getenv("FACTORY_AGENT") != "" {
+			return fmt.Errorf("only %s at the terminal may hard-purge a memory", agents.Sponsor)
+		}
+		if len(rest) < 1 {
+			return errors.New("usage: factory memory purge <MEM-ID> [--reason <text>]")
+		}
+		if err := st.PurgeMemory(rest[0], agents.Sponsor, *reason); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s purged\n", strings.ToUpper(rest[0]))
 		return nil
 
 	case "status":

@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit';
-import { FRAME_PRESETS, UI_CLASSES, UI_COLOR_GROUPS, allFrames, findFrame, findNode } from './model.js';
+import { FRAME_PRESETS, UI_CLASSES, UI_COLOR_GROUPS, allFrames, findFrame, findNode, formatAuditRule } from './model.js';
 import { studioApi } from './api.js';
 import { icon } from './icons.js';
 
@@ -83,23 +83,28 @@ export class StudioInspector extends LitElement {
 
   static styles = css`
     :host {
-      --_bg: var(--panel, #faf9f6);
-      --_ground: var(--ground, #f1f0ec);
-      --_sunken: var(--sunken, #e6e5df);
-      --_ink: var(--ink, #14161a);
-      --_muted: var(--muted, #555b63);
-      --_rule: var(--rule, #d3d2cb);
-      --_rule-strong: var(--rule-strong, #8f8e88);
-      --_accent: var(--accent, #f0500f);
-      --_on-accent: var(--on-accent, #14161a);
-      --_info: var(--info, #2456c9);
-      --_info-tint: var(--info-tint, #dde6f8);
-      --_warn: var(--warn, #8a5a00);
-      --_warn-tint: var(--warn-tint, #f3e6c4);
-      --_bad: var(--bad, #b3261e);
-      --_bad-tint: var(--bad-tint, #f6dcd8);
+      --_bg: var(--panel, #ffffff);
+      --_ground: var(--ground, #f5f4f0);
+      --_sunken: var(--sunken, #eeede7);
+      --_ink: var(--ink, #18181b);
+      --_muted: var(--muted, #5c5c66);
+      --_rule: var(--rule, #e4e2db);
+      --_rule-strong: var(--rule-strong, #cfccc2);
+      --_accent: var(--accent, #d9480f);
+      --_accent-soft: var(--accent-soft, #fff1e8);
+      --_accent-text: var(--accent-text, #b83a08);
+      --_on-accent: var(--on-accent, #ffffff);
+      --_info: var(--info, #2255c4);
+      --_info-tint: var(--info-tint, #e8effd);
+      --_warn: var(--warn, #9a6000);
+      --_warn-tint: var(--warn-tint, #fcf0d6);
+      --_bad: var(--bad, #c92a2a);
+      --_bad-tint: var(--bad-tint, #fdeaea);
       --_mono: var(--mono, ui-monospace, "SF Mono", Menlo, monospace);
-      --_radius: var(--radius, 2px);
+      --_sans: var(--sans, "Figtree", system-ui, sans-serif);
+      --_radius: var(--radius, 8px);
+      --_radius-sm: var(--radius-sm, 6px);
+      --_shadow-xs: var(--shadow-xs, 0 1px 2px rgb(24 24 27 / 0.05));
       display: flex;
       flex-direction: column;
       height: 100%;
@@ -107,6 +112,7 @@ export class StudioInspector extends LitElement {
       background: var(--_bg);
       border-left: 1px solid var(--_rule);
       color: var(--_ink);
+      font-family: var(--_sans);
       font-size: 0.8125rem;
     }
     button, input, select, textarea { font: inherit; color: inherit; }
@@ -117,29 +123,30 @@ export class StudioInspector extends LitElement {
     .tabs {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 4px;
+      gap: 3px;
       padding: 4px;
+      background: var(--_sunken);
       border-bottom: 1px solid var(--_rule);
     }
     .tabs button {
       border: 0;
       background: transparent;
-      min-height: 36px;
+      min-height: 32px;
       padding: 4px;
-      border-radius: var(--_radius);
+      border-radius: var(--_radius-sm);
       cursor: pointer;
       font-weight: 600;
-      font-size: 0.75rem;
+      font-size: 0.78rem;
       color: var(--_muted);
       white-space: nowrap;
     }
     .tabs button:hover {
-      background: var(--_sunken);
       color: var(--_ink);
     }
     .tabs button[aria-selected="true"] {
-      background: var(--_ink);
-      color: var(--_ground);
+      background: var(--_bg);
+      color: var(--_ink);
+      box-shadow: var(--_shadow-xs);
     }
     .scroll {
       flex: 1;
@@ -169,11 +176,9 @@ export class StudioInspector extends LitElement {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      font-family: var(--_mono);
-      font-size: 0.6875rem;
+      font-family: var(--_sans);
+      font-size: 0.8125rem;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
       color: var(--_ink);
     }
     .group-sub {
@@ -182,6 +187,25 @@ export class StudioInspector extends LitElement {
       color: var(--_muted);
       display: flex;
       justify-content: space-between;
+    }
+    .id-badge {
+      font-family: var(--_mono);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      color: var(--_muted);
+      background: var(--_sunken);
+      border: 1px solid var(--_rule);
+      border-radius: var(--_radius-sm);
+      padding: 1px 6px;
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .finding-target {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--_ink);
     }
     label.field {
       display: flex;
@@ -255,9 +279,9 @@ export class StudioInspector extends LitElement {
     }
     .chip:hover { background: var(--_sunken); }
     .chip[aria-pressed="true"] {
-      background: var(--_ink);
-      color: var(--_ground);
-      border-color: var(--_ink);
+      background: var(--_accent-soft);
+      color: var(--_accent-text);
+      border-color: color-mix(in oklch, var(--_accent) 45%, transparent);
     }
     .chip i.dot {
       width: 10px;
@@ -579,6 +603,13 @@ export class StudioInspector extends LitElement {
     }
   }
 
+  _submitReply(commentId) {
+    const txt = (this._replyDrafts[commentId] || '').trim();
+    if (!txt) return;
+    this._emit('reply-comment', { commentId, body: txt });
+    this._replyDrafts = { ...this._replyDrafts, [commentId]: '' };
+  }
+
   _setVariant(node, kind, variant) {
     const cur = new Set(node.classes || []);
     if (kind === 'button') {
@@ -698,11 +729,11 @@ export class StudioInspector extends LitElement {
             `) : ''}
           </div>
           <label class="field">Name
-            <input type="text" .value=${n.name || ''} @change=${e => this._emit('patch-node', { nodeId: n.id, patch: { name: e.target.value } })}>
+            <input type="text" .value=${n.name || ''} @input=${e => this._emit('patch-node', { nodeId: n.id, patch: { name: e.target.value }, coalesceKey: `node-name:${n.id}` })}>
           </label>
           ${!n.children?.length && !['divider', 'ellipse', 'input'].includes(n.kind) ? html`
             <label class="field">Text
-              <textarea rows="2" placeholder="Double-click on canvas or edit here…" .value=${n.text || ''} @input=${e => this._emit('patch-node', { nodeId: n.id, patch: { text: e.target.value } })}></textarea>
+              <textarea rows="2" placeholder="Double-click on canvas or edit here…" .value=${n.text || ''} @input=${e => this._emit('patch-node', { nodeId: n.id, patch: { text: e.target.value }, coalesceKey: `node-text:${n.id}` })}></textarea>
             </label>
           ` : ''}
         </div>
@@ -932,9 +963,12 @@ export class StudioInspector extends LitElement {
       return html`
         ${blueprintHeader}
         <div class="group">
-          <div class="group-title">Frame · ${f.id}</div>
+          <div class="group-title">
+            <span>Frame</span>
+            <span class="id-badge" title="Frame ID: ${f.id}">${f.id}</span>
+          </div>
           <label class="field">Frame name
-            <input type="text" .value=${f.name || ''} @change=${e => this._emit('patch-frame', { frameId: f.id, patch: { name: e.target.value } })}>
+            <input type="text" .value=${f.name || ''} @input=${e => this._emit('patch-frame', { frameId: f.id, patch: { name: e.target.value }, coalesceKey: `frame-name:${f.id}` })}>
           </label>
           <div class="row2">
             <label class="field">Width (px)
@@ -1150,13 +1184,14 @@ export class StudioInspector extends LitElement {
                 placeholder="Reply…"
                 .value=${this._replyDrafts[c.id] || ''}
                 @input=${e => { this._replyDrafts = { ...this._replyDrafts, [c.id]: e.target.value }; }}
+                @keydown=${e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    this._submitReply(c.id);
+                  }
+                }}
               >
-              <button type="button" class="btn" @click=${() => {
-                const txt = (this._replyDrafts[c.id] || '').trim();
-                if (!txt) return;
-                this._emit('reply-comment', { commentId: c.id, body: txt });
-                this._replyDrafts = { ...this._replyDrafts, [c.id]: '' };
-              }}>Reply</button>
+              <button type="button" class="btn" @click=${() => this._submitReply(c.id)}>Reply</button>
             </div>
           </div>
         `)}
@@ -1179,9 +1214,10 @@ export class StudioInspector extends LitElement {
             <button type="button" class="finding" @click=${() => this._emit('focus-target', { targetId: f.target_id })}>
               <span class="finding-head">
                 <span class="sev-badge" data-sev=${f.severity}>${f.severity}</span>
-                <strong>${f.target_name}</strong>
+                <strong>${formatAuditRule(f.rule)}</strong>
               </span>
-              <span class="muted">[${f.rule}] ${f.message}</span>
+              ${f.target_name ? html`<span class="finding-target">${f.target_name}</span>` : ''}
+              <span class="muted">${f.message}</span>
             </button>
           `)}
         ` : ''}

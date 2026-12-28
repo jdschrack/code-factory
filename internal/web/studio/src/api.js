@@ -11,10 +11,10 @@ async function req(method, path, body) {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).catch(() => { throw new Error('Can\u2019t reach the factory. Is it still running?'); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `${res.status} ${res.statusText}`);
+    const err = new Error(data.error || `The factory couldn\u2019t do that (${res.status} ${res.statusText}).`);
     err.status = res.status;
     throw err;
   }

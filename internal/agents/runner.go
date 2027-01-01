@@ -3,6 +3,7 @@ package agents
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,6 +141,7 @@ type Manager struct {
 
 	rulesMu   sync.Mutex
 	rulesSent map[string]string
+	stateSent map[string]string // work state each session was last shown, guarded by rulesMu
 
 	events chan Event
 
@@ -162,6 +164,7 @@ func NewManager(st *store.Store, factoryRoot string) *Manager {
 		maxHops:      DefaultMaxHops,
 		models:       make(map[AgentID]string, len(Models)),
 		rulesSent:    map[string]string{},
+		stateSent:    map[string]string{},
 		events:       make(chan Event, 256),
 	}
 
@@ -660,6 +663,15 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	var injectedIDs []string
 	newMemWatermark := sess.LastSeenMemoryEventID
 
+	rulesKey := fmt.Sprintf("%d/%s", task.ChannelID, id)
+	var stateText string
+	ws, hasState, _ := m.store.GetWorkState(ch.ID)
+	if hasState {
+		var sb strings.Builder
+		writeBrief(&sb, &store.MemoryBrief{WorkState: &ws})
+		stateText = sb.String()
+	}
+
 	if sess.SessionID == "" {
 		b, bErr := m.store.SelectBrief(store.BriefOptions{
 			ChannelID:    ch.ID,
@@ -683,6 +695,11 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 			newMemWatermark = memBefore
 		}
 	} else {
+		m.rulesMu.Lock()
+		if hasState && m.stateSent[rulesKey] != stateText {
+			brief = &store.MemoryBrief{WorkState: &ws}
+		}
+		m.rulesMu.Unlock()
 		deltas, latestMem, dErr := m.store.ListMemoryDeltasSince(sess.LastSeenMemoryEventID, crossChannelScopes(), ch.ID, 5)
 		if dErr == nil {
 			for _, mItem := range deltas {
@@ -711,7 +728,6 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	m.emit(Event{Kind: EventSnapshot, Agent: id, ChannelID: task.ChannelID})
 
 	rules, rulesStamp := m.sessionRules(meta, ch)
-	rulesKey := fmt.Sprintf("%d/%s", task.ChannelID, id)
 	m.rulesMu.Lock()
 	if sess.SessionID != "" && m.rulesSent[rulesKey] == rulesStamp {
 		rules = standingRules(id)
@@ -790,6 +806,7 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	}
 	m.rulesMu.Lock()
 	m.rulesSent[rulesKey] = rulesStamp
+	m.stateSent[rulesKey] = stateText
 	m.rulesMu.Unlock()
 
 	w.mu.Lock()
@@ -926,6 +943,8 @@ func (m *Manager) sessionRules(meta AgentMeta, ch store.Channel) (text, stamp st
 	if ch.Branch != "" && len(Repos) > 0 {
 		fmt.Fprintf(&b, "- Gates: from the factory root run `factory gates %s`. It runs the gates of each changed worktree once per tree state and replays the stored result while the tree is unchanged, so quote its result lines as your evidence.\n", ch.Branch)
 	}
+	b.WriteString("- Work state: before you hand off, record what the next teammate needs with `factory memory state`: `--goal`, `--stage`, `--add-decision`, and `--add-finding \"file:line - problem - fix\"` once per open finding (the last 10 are kept; `--clear-findings` once all are fixed). Do not repeat in chat what is recorded there or on the issue.\n")
+	b.WriteString("- Put temporary files under $TMPDIR, never a hard-coded /tmp. $TMPDIR is deleted when this channel is closed.\n")
 	b.WriteString("- Keep responses concise, factual, and grounded in files/commands you actually observed.\n")
 	b.WriteString(chatStyleRules)
 	text = b.String()
@@ -1233,15 +1252,53 @@ func buildGenericCLIArgs(spec CLISpec, addDirs []string, sessionID, model, cliAg
 
 type tokenUsage struct{ input, cached, output int64 }
 
+// tempDir is a channel's TMPDIR. It is under the user cache, not /tmp (often a small quota-limited tmpfs),
+// and not under the factory root, whose length can push agents' Unix socket paths past the 108-byte limit.
+func (m *Manager) tempDir(channelID int64) (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.Abs(m.factoryRoot)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(root))
+	return filepath.Join(cache, "factory", fmt.Sprintf("%x", sum[:4]), strconv.FormatInt(channelID, 10)), nil
+}
+
+// RemoveTempDir deletes everything agents left in a channel's TMPDIR.
+func (m *Manager) RemoveTempDir(channelID int64) error {
+	if m.factoryRoot == "" {
+		return nil
+	}
+	dir, err := m.tempDir(channelID)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
 func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID int64, chName, branch, sessionID, prompt string) (string, string, tokenUsage, []string, error) {
 	meta := Registry[id]
 	bin := meta.Binary()
 	protocol := meta.EffectiveProtocol()
 	addDirs := m.addDirs(branch)
 
+	var tmpDir string
+	if m.factoryRoot != "" {
+		var err error
+		if tmpDir, err = m.tempDir(channelID); err == nil {
+			err = os.MkdirAll(tmpDir, 0o700)
+		}
+		if err != nil {
+			return "", sessionID, tokenUsage{}, nil, fmt.Errorf("temp dir: %w", err)
+		}
+	}
+
 	var codexOutFile string
 	if protocol == "codex" {
-		f, err := os.CreateTemp("", "codex-last-*.txt")
+		f, err := os.CreateTemp(tmpDir, "codex-last-*.txt")
 		if err != nil {
 			return "", sessionID, tokenUsage{}, nil, err
 		}
@@ -1285,6 +1342,9 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 		"FACTORY_CHANNEL="+chName,
 		"FACTORY_RUN_ID="+strconv.FormatInt(runID, 10),
 	)
+	if tmpDir != "" {
+		cmd.Env = append(cmd.Env, "TMPDIR="+tmpDir)
+	}
 	// Setsid, not Setpgid: with a controlling terminal, an agent that opens /dev/tty from a background group is frozen by SIGTTIN/SIGTTOU.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {

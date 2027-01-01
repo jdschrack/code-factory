@@ -55,7 +55,7 @@ func SetBranch(st *store.Store, mgr *agents.Manager, channelID int64, branch str
 	return branch, nil
 }
 
-// Close archives a channel; its history is kept.
+// Close deletes a channel's temp files and archives it; its history is kept.
 func Close(st *store.Store, mgr *agents.Manager, ch store.Channel) error {
 	if ch.ID == 0 || ch.Name == "general" {
 		return ErrGeneralChannel
@@ -63,6 +63,10 @@ func Close(st *store.Store, mgr *agents.Manager, ch store.Channel) error {
 	// A wake still running or queued for this channel would lose its branch binding.
 	if mgr.Busy(ch.ID) {
 		return ErrAgentsRunning
+	}
+	// Before archiving, so a failed delete leaves the channel open to retry.
+	if err := mgr.RemoveTempDir(ch.ID); err != nil {
+		return fmt.Errorf("remove temp files: %w", err)
 	}
 	if err := st.ArchiveChannel(ch.ID); err != nil {
 		return err
@@ -199,7 +203,7 @@ func Execute(st *store.Store, mgr *agents.Manager, ch store.Channel, raw string)
 			return fail(err.Error())
 		}
 		return Result{
-			Message:        fmt.Sprintf("Archived #%s (history kept; /new %s reopens it)", ch.Name, ch.Name),
+			Message:        fmt.Sprintf("Archived #%s (temp files removed, history kept; /new %s reopens it)", ch.Name, ch.Name),
 			ReloadChannels: true, ReloadMessages: true,
 		}
 

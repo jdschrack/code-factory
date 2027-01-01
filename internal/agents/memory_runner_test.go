@@ -54,6 +54,7 @@ func TestRunnerInjectsBriefAndCrossChannelDeltas(t *testing.T) {
 	script := `#!/bin/sh
 printf '===PROMPT===\n' >> ` + promptLog + `
 printf '%s\n' "$*" >> ` + promptLog + `
+echo "$TMPDIR" > ` + filepath.Join(tmp, "tmpdir") + `
 printf '{"type":"system","session_id":"sess-warm-1"}\n'
 printf '{"type":"result","result":"done","usage":{"input_tokens":50000,"cache_read_input_tokens":0,"output_tokens":200}}\n'
 `
@@ -61,6 +62,8 @@ printf '{"type":"result","result":"done","usage":{"input_tokens":50000,"cache_re
 		t.Fatal(err)
 	}
 	t.Setenv("FACTORY_CLAUDE_BIN", mockBin)
+	t.Setenv("HOME", tmp) // os.UserCacheDir on macOS
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
 
 	st, err := store.Open(filepath.Join(tmp, "factory.db"))
 	if err != nil {
@@ -145,11 +148,45 @@ printf '{"type":"result","result":"done","usage":{"input_tokens":50000,"cache_re
 	if !strings.Contains(turn2, "New cross-channel memories recorded since your last turn:") || !strings.Contains(turn2, m2.ID) {
 		t.Fatalf("warm turn 2 missing cross-channel delta %s:\n%s", m2.ID, turn2)
 	}
+	// Turn 3 (warm session): a changed work state is re-sent.
+	if _, err := st.UpsertWorkState(store.WorkState{ChannelID: ch1.ID, OpenFindings: []string{"hook.go:7 - no replay check"}}, "REVIEWER", "state_update", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.EnqueueHumanMessage(ch1.ID, "@claude fix it"); err != nil {
+		t.Fatal(err)
+	}
+	waitForRuns(t, st, 3)
+	raw, err = os.ReadFile(promptLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn3 := strings.Split(string(raw), "===PROMPT===\n")[3]; !strings.Contains(turn3, "hook.go:7 - no replay check") {
+		t.Fatalf("warm turn 3 missing changed work state:\n%s", turn3)
+	}
 	// Verify cross-channel delta appears AFTER unread messages (preserving cached prefix).
 	msgIdx := strings.Index(turn2, "Recent unread channel messages:")
 	deltaIdx := strings.Index(turn2, "New cross-channel memories recorded since your last turn:")
 	if deltaIdx < msgIdx {
 		t.Fatalf("cross-channel delta should appear after unread messages (msgIdx=%d deltaIdx=%d)", msgIdx, deltaIdx)
+	}
+
+	// The agent got a per-channel TMPDIR, and removing it takes its contents along.
+	got, err := os.ReadFile(filepath.Join(tmp, "tmpdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := strings.TrimSpace(string(got))
+	if !strings.HasPrefix(dir, tmp) {
+		t.Fatalf("TMPDIR = %q", dir)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "left.log"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RemoveTempDir(ch1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("temp dir still there: %v", err)
 	}
 }
 

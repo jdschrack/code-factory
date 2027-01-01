@@ -286,7 +286,7 @@ Slash commands, typed in the message box:
 | Command | Effect |
 |---|---|
 | `/new <name> [branch]` | Create or reopen a channel and switch to it. |
-| `/close` | Archive the current channel. Refused while an agent is working or queued in it; other channels do not matter. |
+| `/close` | Archive the current channel and delete its temporary files. Refused while an agent is working or queued in it; other channels do not matter. |
 | `/branch <branch>` | Bind the channel to a branch. `/branch none` unbinds it. `/branch` alone shows it. |
 | `/relay on\|off [max_hops]` | Turn agent-to-agent hand-offs on or off and set the hop limit. |
 | `/stop [agent\|all]` | Cancel an agent, or all of them, in the current channel. The Agents screen cancels an agent in every channel. |

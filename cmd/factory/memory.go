@@ -504,7 +504,11 @@ func runMemory(args []string, defaultDB string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		chID := resolveChannelID(*channelName)
+		name := *channelName
+		if name == "" && *issue == "" {
+			name = os.Getenv("FACTORY_CHANNEL")
+		}
+		chID := resolveChannelID(name)
 		if chID == 0 && *issue != "" {
 			chID, _, _ = st.ChannelIDByIssue(*issue)
 		}

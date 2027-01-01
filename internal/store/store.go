@@ -328,6 +328,15 @@ func (s *Store) migrate() error {
 			last_event_id INTEGER NOT NULL DEFAULT 0,
 			updated_unix INTEGER NOT NULL DEFAULT 0
 		);`,
+		`CREATE TABLE IF NOT EXISTS gate_results (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			branch TEXT NOT NULL,
+			slot TEXT NOT NULL,
+			tree TEXT NOT NULL,
+			arm TEXT NOT NULL,
+			passed INTEGER NOT NULL,
+			at TEXT NOT NULL
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
@@ -342,6 +351,14 @@ func (s *Store) migrate() error {
 		{"agent_sessions", "updated_unix", `ALTER TABLE agent_sessions ADD COLUMN updated_unix INTEGER NOT NULL DEFAULT 0`},
 		{"agent_runs", "injected_memory_ids", `ALTER TABLE agent_runs ADD COLUMN injected_memory_ids TEXT NOT NULL DEFAULT ''`},
 		{"agent_runs", "session_reset", `ALTER TABLE agent_runs ADD COLUMN session_reset INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "arm", `ALTER TABLE agent_runs ADD COLUMN arm TEXT NOT NULL DEFAULT ''`},
+		{"agent_runs", "cache_write_tokens", `ALTER TABLE agent_runs ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "turns", `ALTER TABLE agent_runs ADD COLUMN turns INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "memory_only_turns", `ALTER TABLE agent_runs ADD COLUMN memory_only_turns INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "memory_calls", `ALTER TABLE agent_runs ADD COLUMN memory_calls INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "design_calls", `ALTER TABLE agent_runs ADD COLUMN design_calls INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "other_mcp_calls", `ALTER TABLE agent_runs ADD COLUMN other_mcp_calls INTEGER NOT NULL DEFAULT 0`},
+		{"agent_runs", "first_turn_tokens", `ALTER TABLE agent_runs ADD COLUMN first_turn_tokens INTEGER NOT NULL DEFAULT 0`},
 		{"memory_objects", "owner", `ALTER TABLE memory_objects ADD COLUMN owner TEXT NOT NULL DEFAULT ''`},
 		{"memory_objects", "visibility", `ALTER TABLE memory_objects ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shared'`},
 		{"memory_objects", "valid_from_unix", `ALTER TABLE memory_objects ADD COLUMN valid_from_unix INTEGER NOT NULL DEFAULT 0`},

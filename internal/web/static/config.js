@@ -2299,6 +2299,12 @@
       h('details', { class: 'card cfg-details' },
         h('summary', null, 'Memory & prompt-cache tuning'),
         h('div', { class: 'cfg-grid-2 cfg-details-body' },
+          field('Memory mode', h('select', {
+            class: 'select',
+            onchange: e => { mem.mode = e.target.value; markDirty('project'); },
+          }, ...[['full', 'Full (default)'], ['lean', 'Lean'], ['off', 'Off (benchmark control)']]
+            .map(([value, label]) => h('option', { value, selected: (mem.mode || 'full') === value ? '' : null }, label))),
+          'FACTORY_MEMORY_MODE, if set, overrides this'),
           field('Cache TTL (seconds)', h('input', {
             class: 'input',
             type: 'number',

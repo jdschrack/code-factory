@@ -119,6 +119,12 @@ func handleMCPRequest(st *Store, req rpcRequest) rpcResponse {
 	}
 }
 
+// ToolSchemas is the tools/list payload, for the context audit.
+func ToolSchemas() []byte {
+	raw, _ := json.Marshal(mcpTools())
+	return raw
+}
+
 func mcpTools() []mcpTool {
 	obj := func(props map[string]any, req ...string) map[string]any {
 		m := map[string]any{"type": "object", "properties": props}

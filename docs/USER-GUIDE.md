@@ -21,11 +21,12 @@ This guide covers setup, configuration and daily use. For how the console is des
 10. [Issues](#10-issues)
 11. [Working a story](#11-working-a-story)
 12. [Gates](#12-gates)
-13. [Command reference](#13-command-reference)
-14. [Environment variables](#14-environment-variables)
-15. [Where state lives](#15-where-state-lives)
-16. [Security model](#16-security-model)
-17. [Troubleshooting](#17-troubleshooting)
+13. [Memory modes, audits and benchmarking](#13-memory-modes-audits-and-benchmarking)
+14. [Command reference](#14-command-reference)
+15. [Environment variables](#15-environment-variables)
+16. [Where state lives](#16-where-state-lives)
+17. [Security model](#17-security-model)
+18. [Troubleshooting](#18-troubleshooting)
 
 ## 1. How it works
 
@@ -164,6 +165,7 @@ You can run `factory` from the factory root or any directory below it.
 | `statuses` | Board columns, in order. Leave it out for Backlog, To Do, In Progress, In Review, Done. The last one counts as finished. |
 | `repos` | The repositories the team works on. May be empty. |
 | `agents` | The team. Their order is their order on the console's line. |
+| `memory` | Optional. `mode` is `off`, `full` (default) or `lean`; see [section 13](#13-memory-modes-audits-and-benchmarking). `cache_ttl_seconds`, `reset_input_tokens`, `brief_max_items` and `brief_max_chars` tune briefs and session resets. |
 
 ### repos
 
@@ -339,6 +341,10 @@ itself is not listed. `J` and `K` move to the next and previous file.
 
 ### Memory
 
+A line under the heading shows the active memory mode. The mode changes what agents are sent and
+what they may call; you can browse and edit entries in every mode. See
+[section 13](#13-memory-modes-audits-and-benchmarking).
+
 Cross-story canonical memories (`reuse`, `ruling`, `pitfall`, `decision`) backed by SQLite FTS5
 with causal provenance links back to the source chat channel and message.
 
@@ -472,7 +478,156 @@ The state is a hash of the tracked and untracked files, so any edit makes the ga
 Reviewers can cite the stored result instead of repeating a long test run. The command exits
 non-zero if any gate fails.
 
-## 13. Command reference
+A failed gate prints the last 60 lines of its log. In `lean` memory mode it prints up to 3 failure
+lines with their line numbers, the log's length and an artifact ID. Read more with
+`factory memory show <MEM-ID> --lines 40:80`. A log that looks like it holds secrets or personal
+data, or is over 256 KB, is not offered this way; the output names the log file instead.
+
+## 13. Memory modes, audits and benchmarking
+
+Use these to measure whether the memory layer saves tokens and turns.
+
+### Memory modes
+
+| Mode | Arm | What agents get |
+|---|---|---|
+| `off` | A, control | No work state, brief, memory updates, memory rules or cache-expiry session reset. `factory memory` and `memory-mcp` refuse them. |
+| `full` | B, current | Work state, brief and memory commands. This is the default. |
+| `lean` | C, lean | As `full`, with three differences, listed below. |
+
+In `lean` mode:
+
+- **Search is an index.** `factory memory query` and `memory_query` return one line per hit, about
+  600 tokens at most. An agent runs `show` for the ones it needs.
+- **Gate failures are summarised.** See [section 12](#12-gates).
+- **Hand-offs start fresh.** A relayed agent gets a new session with a checkpoint (work state,
+  files changed against `main`, the hand-off message) instead of its earlier turns.
+
+Choose the mode in the console under **Config → Project & Repos → Memory & prompt-cache tuning**.
+Saving applies it from each agent's next wake. Or set it in `factory.json` and restart
+`factory serve`:
+
+```json
+"memory": {"mode": "lean"}
+```
+
+`FACTORY_MEMORY_MODE=lean factory serve` does the same for one run and overrides the file.
+`factory serve` prints the mode it started in.
+
+### Audit the static context
+
+Run this before any benchmark run. It needs no agent and spends no tokens.
+
+```sh
+factory audit                                  # the agents in factory.json
+factory audit path/to/agent_templates/*.md     # also size these files
+```
+
+| Column | Counts |
+|---|---|
+| `guide` | The agent's role guide. |
+| `policies` | `AGENTS.md` in the factory root. |
+| `rules` | The block the coordinator adds itself. |
+| `brief-max` | The largest memory brief that can be sent. `0` in `off` mode. |
+
+An agent that is not a design or UI role is marked `RED` when these total over 4,000 tokens. Shorten
+its guide or `AGENTS.md`, or lower `brief_max_chars`.
+
+The figures are estimates (four bytes per token). They leave out each repository's `AGENTS.md` and
+the files and MCP servers the agent CLI loads itself, such as `CLAUDE.md`. The audit prints the size
+of the factory's two MCP tool lists separately; you pay for them only if your CLI mounts them.
+
+### Check the prompt cache
+
+A later run in the same session should read mostly from cache. With the `sqlite3` tool installed:
+
+```sh
+sqlite3 .factory/factory.db \
+  "SELECT id, agent, input_tokens, cached_tokens, first_turn_tokens FROM agent_runs ORDER BY id"
+```
+
+`input_tokens` includes `cached_tokens`. If `cached_tokens` stays near zero on later runs, look for
+something that changes early in the prompt. Fresh sessions, including every `lean` hand-off, start
+cold.
+
+### Run the A/B/C benchmark
+
+**1. Choose the tasks.** Pick 6 to 10 real issues and note each starting commit:
+
+- 2 or 3 single-session bug fixes (the control group),
+- 2 or 3 tasks that hand off between agents,
+- 2 or 3 tasks likely to fail a gate.
+
+**2. Make one factory directory per arm,** so that no arm sees another's memory. Each needs its own
+copy of `factory.json`, `AGENTS.md`, the role guides and the repositories. For arm A:
+
+```sh
+mkdir arm-a && cd arm-a
+cp ../my-factory/factory.json ../my-factory/AGENTS.md .   # and the role guides
+git clone ../my-app app
+git -C app switch main
+git -C app reset --hard <sha>
+git -C app remote set-url origin "$PWD/app"   # stops `factory up` from moving main
+```
+
+In `arm-a/factory.json`, set the repository `path` to `app` and `memory.mode` to `off`. Repeat as
+`arm-b` with `full` and `arm-c` with `lean`.
+
+**3. Run each arm.** In that arm's directory, for each task, in the same order in every arm:
+
+1. Start `factory serve` and create the issue with the same text in each arm.
+2. If the task starts at a different commit from `main`, create its branch first:
+   `git -C app branch <branch> <sha>`.
+3. Run `factory up <branch>`.
+4. In the chat, `/new ex-1-short-title <branch>`. The channel name must start with the issue key,
+   or the run is not counted under the issue.
+5. Send the same opening message in every arm and answer questions the same way.
+6. Make sure the gates ran (`factory gates <branch>`).
+7. Move the issue to `Done` if the work is acceptable.
+8. Save the diff: `git -C worktrees/<branch>/app diff main > ex-1.diff`. Add new files with
+   `git add -N .` first, or they are left out.
+
+Run one arm at a time, so they do not compete for your subscription limits.
+
+**4. Export the results.** `factory metrics` reads the current factory's database, or the ones you
+name. Flags go before the database paths.
+
+```sh
+factory metrics > arm-a.csv                  # one row per issue and agent
+factory metrics --format jsonl
+factory metrics --summary .factory/factory.db ../arm-b/.factory/factory.db ../arm-c/.factory/factory.db
+```
+
+Run the last command from `arm-a`. It prints a Markdown scorecard with the three arms and the
+change from A to C.
+
+### Read the numbers
+
+| Column | Meaning |
+|---|---|
+| `turns` | LLM round trips. Exact for `claude`. For `codex`, finished commands, tool calls and messages. Not counted for `agy`. |
+| `input_tokens_uncached`, `_cache_read`, `_cache_write` | Input, split by how it is billed. |
+| `memory_calls` | Memory MCP calls and `factory memory` commands. |
+| `memory_only_turns` | Turns that did nothing but use memory. |
+| `turn1_context_tokens` | Average size of the first request of a fresh session, as `claude` counted it. `0` for other CLIs. |
+| `gate_first_try`, `gate_pass`, `gate_retries` | First attempt passed, latest attempt passed, failed attempts. Empty or `0` if no gate ran. |
+| `wall_clock_sec` | Total run time, without the waits between runs. |
+
+The scorecard's **Weighted Token Cost** counts uncached input as 1, cache writes as 1.25, cache reads
+as 0.1 and output as 5. Compare arms that use the same CLI and model for each agent.
+
+### Decide what to do next
+
+- **B costs more tokens or turns than A:** read the transcripts. Look first for many
+  `memory_only_turns` and for large search results.
+- **C is the goal** when it beats A on turns and cost for the hand-off and gate-failure tasks, and
+  stays within 5% of A on the bug fixes.
+- **C still costs more than A:** cut the memory tools further before building anything on top.
+
+With 6 to 10 tasks, one run each, small differences may be chance. Repeat a task before relying on
+a result that is close.
+
+## 14. Command reference
 
 | Command | Purpose |
 |---|---|
@@ -484,6 +639,9 @@ non-zero if any gate fails.
 | `factory up <branch>` | Create the worktrees for a branch. |
 | `factory down <branch> [--force]` | Remove them. |
 | `factory gates <branch>` | Run each changed worktree's gates. |
+| `factory audit [file...]` | Estimate each agent's static context, and size any files named. |
+| `factory metrics [--format csv\|jsonl] [--summary] [db...]` | Export run telemetry, or the arm scorecard. |
+| `factory memory show <MEM-ID> --lines <from:to>` | Print part of a long entry, such as a gate log. |
 | `factory post [--channel general] [--as HUMAN] <message>` | Add a message to a channel. Agents see it at their next wake. |
 | `factory read [--channel general] [--limit 50 \| --id <n>]` | Print a channel's messages. |
 | `factory channels` | List channels. |
@@ -492,30 +650,31 @@ non-zero if any gate fails.
 | `factory memory purge <MEM-ID>` | Permanently delete a memory and redact its events. Sponsor only. |
 | `factory help` | Show usage. |
 
-## 14. Environment variables
+## 15. Environment variables
 
 | Variable | Meaning |
 |---|---|
 | `FACTORY_SANDBOX=1` | Declares that this machine is a sandbox, so `serve` may start. |
 | `FACTORY_ROOT` | The factory root, when you run `factory` from outside it. |
+| `FACTORY_MEMORY_MODE` | `off`, `full` or `lean`. Overrides `memory.mode`. Gate results count toward the mode they ran under, so use the same value for `serve` and `gates`. |
 | `FACTORY_<ID>_BIN` | Run agent `<ID>` through a different executable, for example `FACTORY_BUILDER_BIN=/opt/claude/bin/claude`. |
 | `FACTORY_AGENT` | Set by the coordinator when it starts an agent, so `factory issue` and `factory memory` know who is calling. Do not set it yourself. |
 | `FACTORY_CHANNEL`, `FACTORY_RUN_ID` | Set by the coordinator during agent turns so `factory memory` records channel and run provenance automatically. |
 
-## 15. Where state lives
+## 16. Where state lives
 
 Everything the factory writes is in `.factory/` beside `factory.json`:
 
 | Path | Holds |
 |---|---|
 | `factory.db` | Channels, messages, runs, sessions, issues, comments, links, canonical memories, work states, and FTS5 index (SQLite). |
-| `gates/` | Stored gate results. |
+| `gates/` | Stored gate results and the logs of failed gates. |
 | `web.log` | The console server's log. |
 | `codex-home/` | A copy of your Codex configuration without its hooks, used for `codex` agents. |
 
 To back up a factory, stop the coordinator and copy `.factory/`. To start over, delete it.
 
-## 16. Security model
+## 17. Security model
 
 Know these before you rely on it:
 
@@ -529,7 +688,7 @@ Know these before you rely on it:
 - **Agents see what the CLI user sees.** Keep secrets and personal data out of the sandbox, the
   issues and the chat.
 
-## 17. Troubleshooting
+## 18. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
@@ -543,4 +702,7 @@ Know these before you rely on it:
 | `factory up` stops: not on main, or cannot fast-forward | A primary checkout is on another branch or has diverged. Switch it to `main` and pull. |
 | `factory down` refuses | A worktree has uncommitted changes. Commit or discard them, or pass `--force`. |
 | The console says Reconnecting | The coordinator stopped or restarted. The page reloads itself when it is back. |
+| `factory metrics` shows no rows | No run has finished since this version was installed, or you named the wrong database. |
+| Gate columns are empty | No gate ran on the channel's branch in that mode. Check that the channel has a branch and that `FACTORY_MEMORY_MODE` matches. |
+| An agent says memory is disabled | The mode is `off`. |
 | An agent is refused by `factory issue` | Its `can` list lacks that right. The message lists what it may do. |

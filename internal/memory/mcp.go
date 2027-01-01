@@ -99,6 +99,9 @@ func handleMCPRequest(st *store.Store, req rpcRequest) rpcResponse {
 	case "ping":
 		return ok(map[string]any{})
 	case "tools/list":
+		if agents.MemoryMode() == agents.ModeOff {
+			return ok(map[string]any{"tools": []mcpTool{}})
+		}
 		return ok(map[string]any{"tools": mcpTools()})
 	case "tools/call":
 		var call struct {
@@ -108,20 +111,48 @@ func handleMCPRequest(st *store.Store, req rpcRequest) rpcResponse {
 		if err := json.Unmarshal(req.Params, &call); err != nil {
 			return fail(-32602, "invalid tools/call params: "+err.Error())
 		}
-		out, err := dispatchMCPTool(st, call.Name, call.Arguments)
+		var out any
+		var err error
+		if agents.MemoryMode() == agents.ModeOff {
+			err = errors.New("memory is disabled in this run")
+		} else {
+			out, err = dispatchMCPTool(st, call.Name, call.Arguments)
+		}
 		if err != nil {
 			return ok(map[string]any{
 				"isError": true,
 				"content": []map[string]string{{"type": "text", "text": err.Error()}},
 			})
 		}
-		raw, _ := json.MarshalIndent(out, "", "  ")
 		return ok(map[string]any{
-			"content": []map[string]string{{"type": "text", "text": string(raw)}},
+			"content": []map[string]string{{"type": "text", "text": render(call.Name, out)}},
 		})
 	default:
 		return fail(-32601, "method not found: "+req.Method)
 	}
+}
+
+// ToolSchemas is the tools/list payload, for the context audit.
+func ToolSchemas() []byte {
+	raw, _ := json.Marshal(mcpTools())
+	return raw
+}
+
+// render turns a tool result into text. Lean mode returns manifest lines; only memory_show hydrates.
+func render(tool string, out any) string {
+	if agents.MemoryMode() == agents.ModeLean && tool != "memory_show" {
+		switch v := out.(type) {
+		case []store.MemoryEvidence:
+			return store.Manifest(v)
+		case store.MemoryEvidence:
+			return store.Manifest([]store.MemoryEvidence{v})
+		}
+	}
+	if s, ok := out.(string); ok {
+		return s
+	}
+	raw, _ := json.MarshalIndent(out, "", "  ")
+	return string(raw)
 }
 
 // mcpActor is the agent named by FACTORY_AGENT, held to its rights, or else the sponsor.
@@ -237,6 +268,7 @@ func dispatchMCPTool(st *store.Store, name string, raw json.RawMessage) (any, er
 			ID             string `json:"id"`
 			AsOf           string `json:"as_of"`
 			IncludeHistory bool   `json:"include_history"`
+			Lines          string `json:"lines"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
@@ -248,7 +280,14 @@ func dispatchMCPTool(st *store.Store, name string, raw json.RawMessage) (any, er
 		if err != nil {
 			return nil, err
 		}
-		return st.GetMemoryAt(in.ID, mcpReadActor(), in.IncludeHistory, asOf)
+		ev, err := st.GetMemoryAt(in.ID, mcpReadActor(), in.IncludeHistory, asOf)
+		if err != nil || in.Lines == "" {
+			if ev.Kind == "gate_log" && agents.MemoryMode() == agents.ModeLean {
+				ev.Body = store.GateLogTail(ev.Body)
+			}
+			return ev, err
+		}
+		return store.SliceLines(ev.Body, in.Lines)
 
 	case "memory_record":
 		var in struct {
@@ -601,6 +640,7 @@ func mcpTools() []mcpTool {
 				"id":              str("Memory ID, e.g. MEM-1."),
 				"as_of":           str("Optional temporal point-in-time timestamp (RFC3339 or unix seconds)."),
 				"include_history": boolT("Include immutable version snapshots."),
+				"lines":           str("Return only body lines from:to, e.g. 40:80."),
 			}, "id"),
 		},
 		{

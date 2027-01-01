@@ -59,7 +59,7 @@ In the web UI, open the issue, choose "Open in Chat", and mention an agent with 
 | `clis[]` | Optional CLI binary definitions (`id`, `label`, `binary`, `protocol`: `claude`/`codex`/`agy`/`generic`, `args`, `prompt_via`, `models`) to override built-in binary paths or add custom coding-agent CLIs. |
 | `repos[]` | `slot` (worktree directory name), `path` (the primary checkout, relative to this file), `gates` (shell command run in the worktree). |
 | `agents[]` | `id` (the `@name`), `cli` (`claude`, `codex`, `agy`, or any `clis[]` id), `binary` (optional per-agent path override), `role`, `guide` (path to a role guide the agent must read), `models` (first is the default), `hand_off` (who acts next, in words), `aliases`, `sees_changes` (gets a diff summary each turn), `memory_kinds` (preferred memory kinds in briefs), `can` (issue and memory rights). |
-| `memory` | Optional tuning for canonical briefs and cache-aware session resets (`cache_ttl_seconds`, `reset_input_tokens`, `brief_max_items`, `brief_max_chars`). |
+| `memory` | Optional `mode` (`off`, `full`, `lean`; see [the user guide](docs/USER-GUIDE.md#13-memory-modes-audits-and-benchmarking)) and tuning for canonical briefs and cache-aware session resets (`cache_ttl_seconds`, `reset_input_tokens`, `brief_max_items`, `brief_max_chars`). |
 
 Issue and memory rights in `can`: `create`, `set`, `link`, `rank`, `move` (any status) or `move:<Status>`, `memory:project`, `memory:supersede`, `memory:quarantine`, `memory:*`, `memory:readonly`, and `*` for all.
 Every agent may read/comment on issues, query/show/reinforce memories, and record non-project memories. A person at the terminal or in the web UI may do anything.

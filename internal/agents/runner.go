@@ -606,10 +606,17 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 		return
 	}
 
+	mode := MemoryMode()
+	// A lean hand-off starts the receiving agent fresh, seeded with a checkpoint instead of its earlier turns.
+	checkpoint := mode == ModeLean && task.Hop > 0
+	if checkpoint {
+		sess.SessionID = ""
+	}
+
 	// Cache-aware session reset: if an idle session's prompt cache has expired and its previous turn
 	// was large, re-anchor with a compact Canonical Brief instead of re-paying cold input tokens.
 	sessionReset := false
-	if sess.SessionID != "" {
+	if sess.SessionID != "" && mode != ModeOff {
 		if prevRun, ok, err := m.store.LastCompletedRun(task.ChannelID, string(id)); err == nil && shouldAutoResetSession(sess, prevRun, ok, Memory, time.Now().Unix()) {
 			sess.SessionID = ""
 			sessionReset = true
@@ -645,6 +652,16 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 		}
 	}
 	delta = unread
+	skipped := 0
+	if checkpoint {
+		delta = slices.DeleteFunc(delta, func(msg store.Message) bool {
+			drop := msg.ID != task.TriggerMsgID && msg.Sender != "YOU" && !slices.Contains(ParseMentions(msg.Body, true, ""), id)
+			if drop {
+				skipped++
+			}
+			return drop
+		})
+	}
 	// A wake whose mention was already read finds at most SYSTEM notices; those ride along with the next real message.
 	if !worthATurn {
 		m.emit(Event{Kind: EventSnapshot, Agent: id, ChannelID: task.ChannelID})
@@ -666,13 +683,16 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	rulesKey := fmt.Sprintf("%d/%s", task.ChannelID, id)
 	var stateText string
 	ws, hasState, _ := m.store.GetWorkState(ch.ID)
+	hasState = hasState && mode != ModeOff
 	if hasState {
 		var sb strings.Builder
 		writeBrief(&sb, &store.MemoryBrief{WorkState: &ws})
 		stateText = sb.String()
 	}
 
-	if sess.SessionID == "" {
+	if mode == ModeOff {
+		// The control arm is sent nothing from memory.
+	} else if sess.SessionID == "" {
 		b, bErr := m.store.SelectBrief(store.BriefOptions{
 			ChannelID:    ch.ID,
 			ChannelName:  ch.Name,
@@ -734,9 +754,39 @@ func (m *Manager) executeTask(id AgentID, task wakeTask) {
 	}
 	m.rulesMu.Unlock()
 
+	if checkpoint {
+		note := "This is a hand-off checkpoint: you start a fresh session and earlier turns are not replayed.\n"
+		if skipped > 0 {
+			note += fmt.Sprintf("(%d messages for others left out; `factory read --channel %s` prints them)\n", skipped, ch.Name)
+		}
+		var changes string
+		if !meta.SeesChanges { // SeesChanges agents already get this list below
+			if changes = changeSummary(m.factoryRoot, ch.Branch); len(changes) > 1200 {
+				changes = strings.ToValidUTF8(changes[:1200], "") + "\n(cut)\n"
+			}
+		}
+		if changes != "" {
+			note += "Files changed against main:\n" + changes
+		}
+		rules += note
+		payload, _ := json.Marshal(map[string]any{"hop": task.Hop, "work_state": stateText, "changes": changes})
+		_, _ = m.store.RecordRuntimeEvent(store.MemoryEvent{
+			EventType: "checkpoint", Actor: meta.Display, ChannelID: ch.ID, RunID: runID,
+			IssueKey: issueKey(ch.Name), PayloadJSON: string(payload),
+		})
+	}
+
 	prompt := m.buildPrompt(meta, ch, rules, brief, memDeltas, task.TriggerMsgID, delta)
 	reply, newSessionID, tokens, toolObs, runErr := m.invokeCLI(ctx, id, task.ChannelID, runID, ch.Name, ch.Branch, sess.SessionID, prompt)
 	_ = m.store.SetRunTokens(runID, tokens.input, tokens.cached, tokens.output)
+	firstTurn := tokens.firstTurn
+	if sess.SessionID != "" {
+		firstTurn = 0 // only a fresh session shows the static context
+	}
+	_ = m.store.SetRunMetrics(runID, store.RunMetrics{
+		Arm: ArmName(mode), CacheWrite: tokens.cacheWrite, Turns: tokens.turns, MemoryOnlyTurns: tokens.memoryOnly,
+		MemoryCalls: tokens.memoryCalls, DesignCalls: tokens.designCalls, OtherMCPCalls: tokens.otherCalls, FirstTurnTokens: firstTurn,
+	})
 
 	if runErr != nil {
 		status := "failed"
@@ -938,12 +988,20 @@ func (m *Manager) sessionRules(meta AgentMeta, ch store.Channel) (text, stamp st
 	fmt.Fprintf(&b, "- To refer to a teammate without waking them, write the name without the @ sign: %s.\n", teammates(""))
 	b.WriteString(handOffRule(meta))
 	fmt.Fprintf(&b, "- Issues: the board is built in. Run `factory issue help` for the commands; `factory issue show <key>` prints an issue with its comments. Before you hand off, comment what you did on the story's issue with `factory issue comment <key> <text>`. Statuses, in order: %s.\n", strings.Join(Statuses, ", "))
-	b.WriteString("- Memory: run `factory memory help` for cross-story memory. Use `factory memory query <terms>` or `show <MEM-ID>` (supports `--as-of` history) for details; use `record`/`update`/`supersede`/`compress` for reusable helpers (`reuse`), rulings (`ruling`), pitfalls (`pitfall`), or decisions (`decision`), and `share`/`revoke` for restricted sharing contracts.\n")
+	mode := MemoryMode()
+	switch mode {
+	case ModeFull:
+		b.WriteString("- Memory: run `factory memory help` for cross-story memory. Use `factory memory query <terms>` or `show <MEM-ID>` (supports `--as-of` history) for details; use `record`/`update`/`supersede`/`compress` for reusable helpers (`reuse`), rulings (`ruling`), pitfalls (`pitfall`), or decisions (`decision`), and `share`/`revoke` for restricted sharing contracts.\n")
+	case ModeLean:
+		b.WriteString("- Memory: `factory memory query <terms>` lists one line per hit; run `factory memory show <MEM-ID>` only for one you need. `record` only what a later story will reuse (`reuse`, `ruling`, `pitfall`, `decision`); `factory memory help` lists the rest.\n")
+	}
 	fmt.Fprintf(&b, "- Keep the work moving until the story is done: never end a turn on a story without either a hand-off, a direct question for %s, or a statement that the story is finished. Stop for %s only when you need their decision.\n", Sponsor, Sponsor)
 	if ch.Branch != "" && len(Repos) > 0 {
 		fmt.Fprintf(&b, "- Gates: from the factory root run `factory gates %s`. It runs the gates of each changed worktree once per tree state and replays the stored result while the tree is unchanged, so quote its result lines as your evidence.\n", ch.Branch)
 	}
-	b.WriteString("- Work state: before you hand off, record what the next teammate needs with `factory memory state`: `--goal`, `--stage`, `--add-decision`, and `--add-finding \"file:line - problem - fix\"` once per open finding (the last 10 are kept; `--clear-findings` once all are fixed). Do not repeat in chat what is recorded there or on the issue.\n")
+	if mode != ModeOff {
+		b.WriteString("- Work state: before you hand off, record what the next teammate needs with `factory memory state`: `--goal`, `--stage`, `--add-decision`, and `--add-finding \"file:line - problem - fix\"` once per open finding (the last 10 are kept; `--clear-findings` once all are fixed). Do not repeat in chat what is recorded there or on the issue.\n")
+	}
 	b.WriteString("- Put temporary files under $TMPDIR, never a hard-coded /tmp. $TMPDIR is deleted when this channel is closed.\n")
 	b.WriteString("- Keep responses concise, factual, and grounded in files/commands you actually observed.\n")
 	b.WriteString(chatStyleRules)
@@ -1250,7 +1308,11 @@ func buildGenericCLIArgs(spec CLISpec, addDirs []string, sessionID, model, cliAg
 	return args, useStdin
 }
 
-type tokenUsage struct{ input, cached, output int64 }
+type tokenUsage struct {
+	input, cached, output, cacheWrite    int64
+	turns, memoryOnly, firstTurn         int64
+	memoryCalls, designCalls, otherCalls int64
+}
 
 // tempDir is a channel's TMPDIR. It is under the user cache, not /tmp (often a small quota-limited tmpfs),
 // and not under the factory root, whose length can push agents' Unix socket paths past the 108-byte limit.
@@ -1341,6 +1403,7 @@ func (m *Manager) invokeCLI(ctx context.Context, id AgentID, channelID, runID in
 		"FACTORY_ROOT="+m.factoryRoot,
 		"FACTORY_CHANNEL="+chName,
 		"FACTORY_RUN_ID="+strconv.FormatInt(runID, 10),
+		ModeEnv+"="+MemoryMode(),
 	)
 	if tmpDir != "" {
 		cmd.Env = append(cmd.Env, "TMPDIR="+tmpDir)
@@ -1457,6 +1520,7 @@ type parseAccumulator struct {
 	messages  []string
 	rawLines  []string
 	tokens    tokenUsage
+	turnKind  map[string]int // Claude message id to the kinds of tool it used
 }
 
 func (p *parseAccumulator) consume(cli, line string) (action, note string) {
@@ -1487,6 +1551,8 @@ func (p *parseAccumulator) consume(cli, line string) (action, note string) {
 	p.tokens.cached += count("cached_input_tokens") + count("cache_read_input_tokens") + count("cache_read_tokens")
 	p.tokens.input += count("input_tokens") + count("cache_creation_input_tokens") + count("cache_read_input_tokens")
 	p.tokens.output += count("output_tokens")
+	p.tokens.cacheWrite += count("cache_creation_input_tokens")
+	p.countTurnLocked(cli, obj)
 
 	switch cli {
 	case "codex":

@@ -180,19 +180,19 @@ func TestStreamJSONParsers(t *testing.T) {
 	}
 
 	claudeAcc.consume("claude", `{"type":"result","result":"x","usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":7}}`)
-	if claudeAcc.tokens != (tokenUsage{115, 100, 7}) {
+	if claudeAcc.tokens != (tokenUsage{input: 115, cached: 100, output: 7, cacheWrite: 5, turns: 1}) {
 		t.Fatalf("claude tokens = %+v", claudeAcc.tokens)
 	}
 	var agyAcc parseAccumulator
 	agyAcc.consume("agy", `{"event":"step_update","step_update":{"usage":{"input_tokens":1}}}`)
 	agyAcc.consume("agy", `{"event":"result","result":{"response":"ok","usage":{"input_tokens":14308,"output_tokens":98,"cache_read_tokens":4000}}}`)
-	if agyAcc.tokens != (tokenUsage{14308, 4000, 98}) {
+	if agyAcc.tokens != (tokenUsage{input: 14308, cached: 4000, output: 98}) {
 		t.Fatalf("agy tokens = %+v", agyAcc.tokens)
 	}
 
 	var codexAcc parseAccumulator
 	codexAcc.consume("codex", `{"type":"turn.completed","usage":{"input_tokens":50,"cached_input_tokens":40,"output_tokens":3}}`)
-	if codexAcc.tokens != (tokenUsage{50, 40, 3}) {
+	if codexAcc.tokens != (tokenUsage{input: 50, cached: 40, output: 3}) {
 		t.Fatalf("codex tokens = %+v", codexAcc.tokens)
 	}
 	codexAcc.consume("codex", `{"type":"thread.started","thread_id":"codex-t1"}`)

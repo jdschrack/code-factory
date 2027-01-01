@@ -23,10 +23,11 @@ type Repo struct {
 }
 
 type MemoryConfig struct {
-	CacheTTLSeconds  int `json:"cache_ttl_seconds"`
-	ResetInputTokens int `json:"reset_input_tokens"`
-	BriefMaxItems    int `json:"brief_max_items"`
-	BriefMaxChars    int `json:"brief_max_chars"`
+	Mode             string `json:"mode,omitempty"` // off, full (default) or lean
+	CacheTTLSeconds  int    `json:"cache_ttl_seconds"`
+	ResetInputTokens int    `json:"reset_input_tokens"`
+	BriefMaxItems    int    `json:"brief_max_items"`
+	BriefMaxChars    int    `json:"brief_max_chars"`
 }
 
 func DefaultMemoryConfig() MemoryConfig {
@@ -182,6 +183,14 @@ func compileConfig(cfg Config) (
 		models[id] = cleanStrings(a.Models)
 		order = append(order, id)
 	}
+	if cfg.Memory != nil {
+		if err := checkMode("memory.mode", cfg.Memory.Mode); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	if err := checkMode(ModeEnv, os.Getenv(ModeEnv)); err != nil {
+		problems = append(problems, err)
+	}
 	if len(order) == 0 {
 		problems = append(problems, errors.New("no agents configured"))
 	}
@@ -217,6 +226,7 @@ func Use(cfg Config) error {
 
 	mem := DefaultMemoryConfig()
 	if cfg.Memory != nil {
+		mem.Mode = cfg.Memory.Mode
 		if cfg.Memory.CacheTTLSeconds != 0 {
 			mem.CacheTTLSeconds = cfg.Memory.CacheTTLSeconds
 		}

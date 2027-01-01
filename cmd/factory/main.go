@@ -37,6 +37,16 @@ func run(args []string) error {
 		return nil
 	}
 	cmd, rest := args[0], args[1:]
+	// The MCP server needs the roster to name FACTORY_AGENT, but still runs without a factory.json.
+	if cmd == "memory-mcp" {
+		if cfg, err := agents.LoadConfig(root); err == nil {
+			if err := agents.Use(cfg); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	switch cmd {
 	case "init":
 		return runInit(root)
@@ -91,6 +101,10 @@ func run(args []string) error {
 		return runWorktree(downScript, rest, root, os.Stdout)
 	case "gates":
 		return runGates(rest, root, defaultDB, os.Stdout)
+	case "metrics":
+		return runMetrics(rest, defaultDB, os.Stdout)
+	case "audit":
+		return runAudit(rest, root, os.Stdout)
 	case "check-config":
 		return agents.CheckConfig(root)
 	default:
@@ -125,6 +139,11 @@ Run it from a directory that holds factory.json (or any directory below it).
   factory post [--channel general] [--as HUMAN] [--db <path>] <message...>
   factory read [--channel general] [--limit 50 | --id <message>] [--db <path>]
   factory channels [--db <path>]
+  factory metrics [--format csv|jsonl] [--summary] [db...]
+      Export per-issue, per-agent benchmark telemetry, or the arm scorecard.
+  factory audit [file...]
+      Estimate the static context each agent pays on a fresh session.
+      FACTORY_MEMORY_MODE=off|full|lean (or memory.mode) picks the benchmark arm.
   factory memory-mcp [--db <path>]
       Run the stdio JSON-RPC MCP server for canonical memory.
   factory design-mcp
@@ -349,6 +368,7 @@ func runServe(args []string, root, defaultDB string) error {
 		return err
 	}
 	defer c.stop()
+	fmt.Printf("memory mode: %s\n", agents.MemoryMode())
 	fmt.Printf("factory web UI: %s (Ctrl+C stops agents and quits)\n", c.entry)
 	if *open {
 		_ = web.OpenBrowser(c.entry)

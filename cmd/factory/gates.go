@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -67,6 +68,20 @@ func runGates(args []string, root, dbPath string, out io.Writer) error {
 	}
 	var artifacts []gateArtifact
 	var summaryParts []string
+	var st *store.Store
+	if dbPath != "" {
+		if _, err := os.Stat(dbPath); err == nil {
+			if opened, err := store.Open(dbPath); err == nil {
+				st = opened
+				defer st.Close()
+			}
+		}
+	}
+	mode := agents.MemoryMode()
+	who := os.Getenv("FACTORY_AGENT")
+	if who == "" {
+		who = agents.Sponsor
+	}
 	for _, repo := range agents.Repos {
 		dir := filepath.Join(root, "worktrees", branch, repo.Slot)
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
@@ -86,9 +101,14 @@ func runGates(args []string, root, dbPath string, out io.Writer) error {
 			continue
 		}
 		resultPath := filepath.Join(results, repo.Slot+"-"+tree)
-		passed, err := gate(repo, dir, tree, resultPath, out)
+		passed, log, err := gate(repo, dir, tree, resultPath, out)
 		if err != nil {
 			return err
+		}
+		if st != nil && log != nil {
+			if err := st.RecordGateResult(branch, repo.Slot, tree, agents.ArmName(mode), passed); err != nil {
+				fmt.Fprintf(out, "warning: gate result not recorded: %v\n", err)
+			}
 		}
 		short := tree
 		if len(short) > 8 {
@@ -101,42 +121,49 @@ func runGates(args []string, root, dbPath string, out io.Writer) error {
 			logPath = resultPath + ".log"
 		}
 		summaryParts = append(summaryParts, fmt.Sprintf("%s %s@%s", status, repo.Slot, short))
+		if !passed {
+			id := ""
+			if mode == agents.ModeLean && st != nil {
+				chID, _, _ := st.ChannelIDByBranch(branch)
+				// A log holding secrets or personal data is rejected here and stays in its file only.
+				ev, err := st.RecordArtifact(store.MemoryInput{
+					Kind: "gate_log", Scope: "repo:" + repo.Slot, ChannelID: chID, CommitSHA: short,
+					Title: fmt.Sprintf("FAIL log %s@%s", repo.Slot, short), Body: tailBytes(string(log), maxArtifactBytes),
+					Actor: strings.ToUpper(who),
+				}, "", "")
+				if err == nil {
+					id = ev.ID
+				}
+			}
+			printFailure(out, repo, tree, logPath, id, mode, string(log))
+		}
 		artifacts = append(artifacts, gateArtifact{slot: repo.Slot, tree: tree, cmd: repo.Gates, status: status, logPath: logPath})
 		failed = failed || !passed
 	}
-	if len(summaryParts) > 0 && dbPath != "" {
-		if _, err := os.Stat(dbPath); err == nil {
-			if st, err := store.Open(dbPath); err == nil {
-				who := os.Getenv("FACTORY_AGENT")
-				if who == "" {
-					who = agents.Sponsor
-				}
-				chID, hasCh, _ := st.ChannelIDByBranch(branch)
-				if hasCh {
-					_, _ = st.UpsertWorkState(store.WorkState{
-						ChannelID:       chID,
-						Branch:          branch,
-						LastGateSummary: strings.Join(summaryParts, "; "),
-					}, strings.ToUpper(who), "gate", 0, 0)
-				}
-				// Materialize each gate execution as a typed canonical artifact object.
-				for _, a := range artifacts {
-					short := a.tree
-					if len(short) > 12 {
-						short = short[:12]
-					}
-					_, _ = st.RecordArtifact(store.MemoryInput{
-						Kind:      "gate_log",
-						Scope:     "repo:" + a.slot,
-						Title:     fmt.Sprintf("%s %s@%s", a.status, a.slot, short),
-						Body:      fmt.Sprintf("status: %s\nbranch: %s\ntree: %s\ncommand: %s\nresult_path: %s", a.status, branch, a.tree, a.cmd, a.logPath),
-						Actor:     strings.ToUpper(who),
-						ChannelID: chID,
-						CommitSHA: short,
-					}, "", "")
-				}
-				_ = st.Close()
+	if len(summaryParts) > 0 && st != nil {
+		chID, hasCh, _ := st.ChannelIDByBranch(branch)
+		if hasCh {
+			_, _ = st.UpsertWorkState(store.WorkState{
+				ChannelID:       chID,
+				Branch:          branch,
+				LastGateSummary: strings.Join(summaryParts, "; "),
+			}, strings.ToUpper(who), "gate", 0, 0)
+		}
+		// Materialize each gate execution as a typed canonical artifact object.
+		for _, a := range artifacts {
+			short := a.tree
+			if len(short) > 12 {
+				short = short[:12]
 			}
+			_, _ = st.RecordArtifact(store.MemoryInput{
+				Kind:      "gate_log",
+				Scope:     "repo:" + a.slot,
+				Title:     fmt.Sprintf("%s %s@%s", a.status, a.slot, short),
+				Body:      fmt.Sprintf("status: %s\nbranch: %s\ntree: %s\ncommand: %s\nresult_path: %s", a.status, branch, a.tree, a.cmd, a.logPath),
+				Actor:     strings.ToUpper(who),
+				ChannelID: chID,
+				CommitSHA: short,
+			}, "", "")
 		}
 	}
 	switch {
@@ -148,30 +175,71 @@ func runGates(args []string, root, dbPath string, out io.Writer) error {
 	return nil
 }
 
-func gate(repo agents.Repo, dir, tree, result string, out io.Writer) (bool, error) {
+// gate runs a repo's gates once per tree state; log is nil when a stored pass was replayed.
+func gate(repo agents.Repo, dir, tree, result string, out io.Writer) (passed bool, log []byte, err error) {
 	lock, err := os.OpenFile(result+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if stored, err := os.ReadFile(result); err == nil && len(stored) > 0 {
 		fmt.Fprintf(out, "%s (stored result: the tree is unchanged since it passed)\n", strings.TrimSpace(string(stored)))
-		return true, nil
+		return true, nil, nil
 	}
 	cmd := exec.Command("bash", "-c", repo.Gates)
 	cmd.Dir = dir
-	log, err := cmd.CombinedOutput()
+	log, err = cmd.CombinedOutput()
+	if log == nil {
+		log = []byte{}
+	}
 	if err != nil {
 		_ = os.WriteFile(result+".log", log, 0o644)
-		tail := strings.Split(strings.TrimSpace(string(log)), "\n")
-		fmt.Fprintf(out, "FAIL %s tree %.12s: %s\n%s\n(full log: %s.log)\n", repo.Slot, tree, repo.Gates,
-			strings.Join(tail[max(0, len(tail)-60):], "\n"), result)
-		return false, nil
+		return false, log, nil
 	}
 	line := fmt.Sprintf("PASS %s tree %.12s: %s", repo.Slot, tree, repo.Gates)
 	fmt.Fprintln(out, line)
-	return true, os.WriteFile(result, []byte(line+"\n"), 0o644)
+	return true, log, os.WriteFile(result, []byte(line+"\n"), 0o644)
+}
+
+// maxArtifactBytes keeps one runaway log from bloating the database; the end of a log holds the failure.
+const maxArtifactBytes = 256 << 10
+
+func tailBytes(s string, n int) string {
+	if len(s) > n {
+		s = strings.ToValidUTF8(s[len(s)-n:], "")
+	}
+	return s
+}
+
+var failureLine = regexp.MustCompile(`(?i)\b(fail|failed|error|panic)\b|--- FAIL`)
+
+// printFailure shows the last 60 lines, or in lean mode a short summary that points at the full log.
+func printFailure(out io.Writer, repo agents.Repo, tree, logPath, artifactID, mode, log string) {
+	// Line numbers match the stored artifact, whose body is trimmed.
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	fmt.Fprintf(out, "FAIL %s tree %.12s: %s\n", repo.Slot, tree, repo.Gates)
+	if mode != agents.ModeLean {
+		fmt.Fprintf(out, "%s\n(full log: %s)\n", strings.Join(lines[max(0, len(lines)-60):], "\n"), logPath)
+		return
+	}
+	var picked []string
+	for i, l := range lines {
+		if len(picked) < 3 && failureLine.MatchString(l) {
+			picked = append(picked, fmt.Sprintf("%d: %.200s", i+1, l))
+		}
+	}
+	if len(picked) == 0 {
+		for i := max(0, len(lines)-3); i < len(lines); i++ {
+			picked = append(picked, fmt.Sprintf("%d: %.200s", i+1, lines[i]))
+		}
+	}
+	fmt.Fprintln(out, strings.Join(picked, "\n"))
+	if artifactID != "" && len(log) <= maxArtifactBytes {
+		fmt.Fprintf(out, "(%d lines; artifact_id %s: `factory memory show %s --lines from:to`)\n", len(lines), artifactID, artifactID)
+		return
+	}
+	fmt.Fprintf(out, "(%d lines; full log: %s)\n", len(lines), logPath)
 }

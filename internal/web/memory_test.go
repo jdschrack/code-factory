@@ -61,7 +61,7 @@ func TestMemoryEndpoints(t *testing.T) {
 
 	// Query memory via GET /api/memory?q=Opaque.
 	rec = do(http.MethodGet, "/api/memory?q=Opaque", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "MEM-1") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "MEM-1") || !strings.Contains(rec.Body.String(), `"mode":"full"`) {
 		t.Fatalf("list memory status=%d body=%s", rec.Code, rec.Body.String())
 	}
 

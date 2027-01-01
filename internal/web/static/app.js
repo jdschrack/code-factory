@@ -1222,6 +1222,11 @@ async function loadMemory() {
     S.memory = data.memories || [];
     S.memScopes = data.scopes || ['project'];
     S.memKinds = data.kinds || ['reuse', 'ruling', 'pitfall', 'decision'];
+    $('mem-mode').textContent = {
+      off: 'Memory mode: off. Agents cannot see or use these entries; you still can.',
+      full: 'Memory mode: full. Agents get briefs and can search and record.',
+      lean: 'Memory mode: lean. Agents get one-line search results and open entries one at a time.',
+    }[data.mode] || '';
     const scopeSel = $('mem-scope');
     if (scopeSel) {
       const cur = scopeSel.value;

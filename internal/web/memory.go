@@ -67,6 +67,7 @@ func (s *Server) handleListMemory(w http.ResponseWriter, r *http.Request) {
 		"kinds":      []string{"reuse", "ruling", "pitfall", "decision", "gate_log", "diff", "trace"},
 		"scopes":     scopes,
 		"projection": lag,
+		"mode":       agents.MemoryMode(),
 	})
 }
 

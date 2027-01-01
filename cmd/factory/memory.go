@@ -16,7 +16,7 @@ import (
 )
 
 const memoryUsage = `factory memory query [terms...] [--scope <scope>] [--kind <kind>] [--obj-type <memory|artifact>] [--path <prefix>] [--as-of <RFC3339|unix>] [--history] [--limit 20] [--json]
-factory memory show <MEM-ID> [--as-of <RFC3339|unix>] [--history] [--json]
+factory memory show <MEM-ID> [--lines <from:to>] [--as-of <RFC3339|unix>] [--history] [--json]
 factory memory record --kind <reuse|ruling|pitfall|decision> --scope <project|repo:slot|issue:key|channel:name> [--path <prefix>] [--title <title>] [--summary <summary>] [--visibility <shared|restricted|private>] [--mode <strict|bounded|eventual>] [--channel <name>] [--msg <id>] [--issue <key>] [--commit <sha>] [body... | stdin]
 factory memory update <MEM-ID> [--reason <text>] [--title <title>] [--summary <summary>] [--visibility <shared|restricted|private>] [--mode <strict|bounded|eventual>] [new body... | stdin]
 factory memory supersede <MEM-ID> [--reason <text>] [--title <title>] [--summary <summary>] [--scope <scope>] [--kind <kind>] [--path <prefix>] [body... | stdin]
@@ -82,6 +82,9 @@ func runMemory(args []string, defaultDB string, out io.Writer) error {
 		return nil
 	}
 	cmd := args[0]
+	if agents.MemoryMode() == agents.ModeOff && os.Getenv("FACTORY_AGENT") != "" {
+		return errors.New("memory is disabled in this run; record what others need on the issue")
+	}
 	fs := flag.NewFlagSet("memory "+cmd, flag.ContinueOnError)
 	dbPath := fs.String("db", defaultDB, "SQLite database path")
 	scope := fs.String("scope", "", "Scope (project, repo:<slot>, issue:<key>, channel:<name>, agent:<id>)")
@@ -111,6 +114,7 @@ func runMemory(args []string, defaultDB string, out io.Writer) error {
 	history := fs.Bool("history", false, "Include superseded/archived items or version history")
 	limit := fs.Int("limit", 20, "Max results")
 	asJSON := fs.Bool("json", false, "Print JSON")
+	lineRange := fs.String("lines", "", "Show only body lines from:to")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -166,6 +170,10 @@ func runMemory(args []string, defaultDB string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if agents.MemoryMode() == agents.ModeLean && os.Getenv("FACTORY_AGENT") != "" {
+			fmt.Fprint(out, store.Manifest(items))
+			return nil
+		}
 		if *asJSON {
 			return json.NewEncoder(out).Encode(items)
 		}
@@ -191,7 +199,7 @@ func runMemory(args []string, defaultDB string, out io.Writer) error {
 			return err
 		}
 		if len(rest) < 1 {
-			return errors.New("usage: factory memory show <MEM-ID> [--as-of <RFC3339|unix>] [--history] [--json]")
+			return errors.New("usage: factory memory show <MEM-ID> [--lines <from:to>] [--as-of <RFC3339|unix>] [--history] [--json]")
 		}
 		asOf, err := parseAsOf(*asOfRaw)
 		if err != nil {
@@ -200,6 +208,17 @@ func runMemory(args []string, defaultDB string, out io.Writer) error {
 		ev, err := st.GetMemoryAt(rest[0], callerActorForRead(), *history, asOf)
 		if err != nil {
 			return err
+		}
+		if *lineRange != "" {
+			part, err := store.SliceLines(ev.Body, *lineRange)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(out, part)
+			return nil
+		}
+		if ev.Kind == "gate_log" && agents.MemoryMode() == agents.ModeLean && os.Getenv("FACTORY_AGENT") != "" {
+			ev.Body = store.GateLogTail(ev.Body)
 		}
 		if *asJSON {
 			return json.NewEncoder(out).Encode(ev)

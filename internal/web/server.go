@@ -284,6 +284,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/channels/{id}/reset", s.handleReset)
 	mux.HandleFunc("GET /api/channels/{id}/messages", s.handleListMessages)
 	mux.HandleFunc("POST /api/channels/{id}/messages", s.handlePostMessage)
+	mux.HandleFunc("POST /api/channels/{id}/uploads", s.handleUpload)
+	mux.HandleFunc("GET /uploads/{id}/{name}", s.handleGetUpload)
 	mux.HandleFunc("GET /chroma.css", s.handleChromaCSS)
 	mux.HandleFunc("GET /api/changes", s.handleChanges)
 	mux.HandleFunc("GET /api/changes/file", s.handleChangeFile)
@@ -357,6 +359,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			limit := int64(maxBody)
 			if strings.HasPrefix(r.URL.Path, "/api/studio/") || strings.HasPrefix(r.URL.Path, "/api/config") {
 				limit = maxStudioBody
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/channels/") && strings.HasSuffix(r.URL.Path, "/uploads") {
+				limit = maxUploadBody
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
@@ -558,8 +563,9 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		HTML string `json:"html"`
 	}
 	views := make([]messageView, len(msgs))
+	links := s.uploadLinks()
 	for i, m := range msgs {
-		views[i] = messageView{m, renderMarkdown(m.Body)}
+		views[i] = messageView{m, links(renderMarkdown(m.Body))}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": views})
 }

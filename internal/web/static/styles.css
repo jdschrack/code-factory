@@ -768,6 +768,7 @@ td.who { color: var(--hue, inherit); text-transform: capitalize; font-size: 0.87
   border-radius: 5px;
   padding: 0.1em 0.35em;
 }
+.md img { display: block; max-width: 100%; max-height: 24rem; margin: var(--s2) 0; border: 1px solid var(--rule); }
 .md a {
   color: var(--accent-text);
   text-decoration: underline;

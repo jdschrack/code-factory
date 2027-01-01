@@ -40,7 +40,7 @@ applyTheme();
 for (const q of ['contrast: more', 'color-scheme: dark']) prefers(q).addEventListener('change', applyTheme);
 
 const S = {
-  channels: [], active: 0, lastId: 0, viewed: {}, loading: Promise.resolve(),
+  channels: [], active: 0, lastId: 0, viewed: {}, loading: Promise.resolve(), uploading: Promise.resolve(true), stick: true,
   agents: [], models: {}, relay: {}, runs: [], issues: {}, project: '',
   selAgent: '', usage: null, tab: 'chat', designDoc: '',
   changes: [], changeSel: null, changeWs: null, changeSlot: 'all',
@@ -364,6 +364,7 @@ async function doLoadMessages(full) {
       h('p', { class: 'muted' }, 'Pick who starts, then say what you need.'),
       h('div', { class: 'row' }, S.agents.map(a => mentionChip(a.meta)))));
   }
+  S.stick = stick;
   if (stick) {
     feed.scrollTop = feed.scrollHeight;
     $('jump').hidden = true;
@@ -420,13 +421,53 @@ function renderStory() {
   $('story-relay').textContent = S.relay.enabled ? `On \u00b7 up to ${S.relay.max_hops} hops` : 'Off';
 }
 
+const MAX_UPLOAD = 10 << 20;
+
+const base64 = file => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+  reader.onerror = () => reject(new Error(`Can\u2019t read ${file.name}.`));
+  reader.readAsDataURL(file);
+});
+
+// Saves each file on the factory and links it into the draft. Uploads queue up; send() waits for them.
+function attach(files) {
+  const channel = S.active;
+  if (!channel || !files.length) return;
+  S.uploading = S.uploading.then(async ok => {
+    for (const file of files) {
+      try {
+        if (file.size > MAX_UPLOAD) throw new Error(`${file.name} is over the 10 MB limit.`);
+        // Every pasted screenshot arrives as "image.png".
+        const name = file.name === 'image.png' ? 'screenshot.png' : file.name;
+        toast(`Uploading ${name}\u2026`);
+        const res = await api('POST', `/api/channels/${channel}/uploads`, { name, data: await base64(file) });
+        const input = $('input');
+        const link = `${res.image ? '!' : ''}[${name.replace(/[^\w. -]/g, '-')}](<${res.path}>) `;
+        input.setRangeText(link, input.selectionStart, input.selectionEnd, 'end');
+        updateHint();
+        toast(`Attached ${name}.`);
+      } catch (err) {
+        fail(err);
+        ok = false;
+      }
+    }
+    return ok;
+  });
+}
+
 async function send() {
   const input = $('input');
-  const body = input.value.trim();
-  if (!body || !S.active || S.sending) return;
+  const channel = S.active;
+  if (!channel || S.sending) return;
   S.sending = true;
   try {
-    const res = await api('POST', `/api/channels/${S.active}/messages`, { body });
+    const uploaded = await S.uploading;
+    S.uploading = Promise.resolve(true);
+    const body = input.value.trim();
+    // After a failed upload, stay put so the message does not go out without its file.
+    if (!uploaded || !body || channel !== S.active) return;
+    const res = await api('POST', `/api/channels/${channel}/messages`, { body });
     const r = res.command_result;
     // Keep a mistyped command so it can be fixed, and a new draft typed while this request was in flight.
     if (!r?.is_error && input.value.trim() === body) input.value = '';
@@ -1593,6 +1634,26 @@ async function boot() {
   });
 
   $('composer').addEventListener('submit', e => { e.preventDefault(); send(); });
+  $('input').addEventListener('paste', e => {
+    const files = [...e.clipboardData.files];
+    // Office apps put a picture of the selection beside the text; keep pasting the text then.
+    if (!files.length || (e.clipboardData.getData('text/plain') && files.every(f => f.name === 'image.png'))) return;
+    e.preventDefault();
+    attach(files);
+  });
+  $('composer').addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  $('composer').addEventListener('drop', e => {
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault();
+    attach([...e.dataTransfer.files]);
+  });
+  $('attach').addEventListener('click', () => $('attach-input').click());
+  $('attach-input').addEventListener('change', e => {
+    attach([...e.target.files]);
+    e.target.value = '';
+  });
+  // An image that loads late grows the feed; stay at the bottom if the reader was there.
+  $('feed').addEventListener('load', () => { if (S.stick) $('feed').scrollTop = $('feed').scrollHeight; }, true);
   $('input').addEventListener('input', updateHint);
   $('input').addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1600,7 +1661,7 @@ async function boot() {
       send();
     }
   });
-  $('feed').addEventListener('scroll', () => { if (nearBottom($('feed'), 80)) $('jump').hidden = true; });
+  $('feed').addEventListener('scroll', () => { S.stick = nearBottom($('feed'), 80); if (nearBottom($('feed'), 80)) $('jump').hidden = true; });
   $('jump').addEventListener('click', () => { $('feed').scrollTop = $('feed').scrollHeight; });
   $('story-toggle')?.addEventListener('click', e => {
     const story = document.querySelector('#tab-chat .story');

@@ -82,11 +82,13 @@
         <div id="live" class="live" aria-label="Agents working in this channel"></div>
         <form id="composer" class="composer">
           <label for="input" class="vh">Message</label>
-          <textarea id="input" class="input" rows="3" maxlength="100000" placeholder="Write to the team. Type / for commands."></textarea>
+          <textarea id="input" class="input" rows="3" maxlength="100000" placeholder="Write to the team. Type / for commands. Paste or drop files."></textarea>
           <div class="spread composer-foot">
             <div id="mention-bar" class="row mention-bar" aria-label="Mention an agent"></div>
             <span id="wake" class="caption" role="status"></span>
             <span id="hint" class="hint"></span>
+            <input id="attach-input" type="file" multiple hidden>
+            <button type="button" id="attach" class="btn btn--quiet">Attach</button>
             <button type="submit" class="btn">Send</button>
           </div>
         </form>

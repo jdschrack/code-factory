@@ -1329,6 +1329,14 @@ func (m *Manager) tempDir(channelID int64) (string, error) {
 	return filepath.Join(cache, "factory", fmt.Sprintf("%x", sum[:4]), strconv.FormatInt(channelID, 10)), nil
 }
 
+// TempDir is a channel's TMPDIR, where the web console also keeps uploads. It may not exist yet.
+func (m *Manager) TempDir(channelID int64) (string, error) {
+	if m.factoryRoot == "" {
+		return "", errors.New("no factory root")
+	}
+	return m.tempDir(channelID)
+}
+
 // RemoveTempDir deletes everything agents left in a channel's TMPDIR.
 func (m *Manager) RemoveTempDir(channelID int64) error {
 	if m.factoryRoot == "" {
